@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "core/content.h"
 
 #include "core/log.h"
@@ -90,6 +91,7 @@ void Update()
 
 DWORD WINAPI Worker(LPVOID)
 {
+	MemScope memScope(kMemNetwork);
 	for (;;) {
 		Update();
 		Sleep(500);

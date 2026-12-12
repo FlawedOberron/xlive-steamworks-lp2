@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "core/relay.h"
 
 #include "core/log.h"
@@ -81,6 +82,7 @@ void FreeMessage(SteamNetworkingMessage_t* m)
 
 void Reader()
 {
+	MemScope memScope(kMemNetwork);
 	for (;;) {
 		Frame f;
 		if (!ReadAll(&f, sizeof f)) {

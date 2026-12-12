@@ -53,6 +53,8 @@ bool HoldZoomTryInstall(unsigned char* base);
 // (+1 in, -1 out) that the zoom check carries out through the game's own step.
 int ZoomLevelOf(unsigned char* character);
 void ZoomRequest(int step);
+// hold to aim is mouse / keyboard only for now (controls.cpp): whether the bound Zoom key is down.
+bool ZoomKeyDown();
 // Split controls (controls.cpp): true if any rule applies; true once the pad update is hooked.
 bool ControlsLoadRules();
 bool ControlsTryInstall(unsigned char* base);

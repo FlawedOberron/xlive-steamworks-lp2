@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "core/update.h"
 
 #include "core/config.h"
@@ -8,6 +9,8 @@
 #include "xlive/xfuncs.h"
 
 #include <windows.h>
+
+#include <algorithm>
 #include <winhttp.h>
 
 #include <atomic>
@@ -156,6 +159,15 @@ void InstallBeside(const std::wstring& self, mods::Zip& zip, const char* name)
 	XLS_LOG_INFO("update: installed %s (%zu bytes).", name, bytes.size());
 }
 
+// The tag relay/main.cpp carries, followed by its terminator ("test-2026-11-23" isn't "test-2026-11-23b").
+bool HelperIsOurs(const std::wstring& path, const std::string& ours)
+{
+	std::vector<uint8_t> bytes;
+	std::string want = "xls-helper-tag:" + ours;
+	want.push_back('\0');
+	return ReadFileBytes(path, bytes) && std::search(bytes.begin(), bytes.end(), want.begin(), want.end()) != bytes.end();
+}
+
 void Check()
 {
 	std::wstring self = OwnPath();
@@ -197,9 +209,9 @@ void Check()
 		XLS_LOG_INFO("update: development build; the latest release is %s (not installed).", latest.c_str());
 		return;
 	}
-	// builds before test-2026-11-03 updated only xlive.dll: fetch the relay helper their update left out
-	bool relayMissing = !self.empty() && Cfg().networkAppId != 0
-		&& GetFileAttributesW((self.substr(0, self.find_last_of(L'\\') + 1) + L"xlive_relay.exe").c_str()) == INVALID_FILE_ATTRIBUTES;
+	// the helper must be this release's: missing (builds before test-2026-11-03 updated only xlive.dll) or another
+	// release's (its swap failed while a second copy ran, or only xlive.dll was copied over by hand)
+	bool relayMissing = !self.empty() && !HelperIsOurs(self.substr(0, self.find_last_of(L'\\') + 1) + L"xlive_relay.exe", ours);
 	bool newer = Newer(latest, ours);
 	if (!newer && !(relayMissing && latest == ours)) {
 		XLS_LOG_INFO("update: %s is up to date (latest release %s).", ours.c_str(), latest.c_str());
@@ -222,7 +234,7 @@ void Check()
 		XLS_LOG_INFO("update: %s -> %s, downloading %s.", ours.c_str(), latest.c_str(), url.c_str());
 	}
 	else {
-		XLS_LOG_INFO("update: xlive_relay.exe is missing, downloading %s for it.", url.c_str());
+		XLS_LOG_INFO("update: xlive_relay.exe is missing or another release's, downloading %s for it.", url.c_str());
 	}
 	std::vector<uint8_t> zipBytes;
 	if (!HttpsGet(host, path, &zipBytes)) {
@@ -271,6 +283,7 @@ void Check()
 
 DWORD WINAPI Worker(LPVOID)
 {
+	MemScope memScope(kMemNetwork);
 	Check();
 	SetEvent(g_done);
 	return 0;

@@ -37,6 +37,9 @@ struct PartSet {
 	int factionIndex = -1;    // the game's faction byte, -1 = every faction
 	std::wstring source;      // the zip or folder it came from
 	std::string hash;         // content hash of its bundle (16 hex; the same on every PC), see MakeBundle
+	std::string uid;          // lpc.json "uid" (32 hex, fixed for a set across exports; "" = older set)
+	int version = 0;          // lpc.json "version": bumped on every export, higher = newer (same uid only)
+	int64_t packed = 0;       // lpc.json "packed": export time, Unix seconds (0 = unknown)
 	std::string partHash[kPartSlotCount]; // each part's own bundle hash: what players exchange and fetch
 	std::wstring models[kPartSlotCount]; // unpacked .rModel per slot, empty = set has no such part
 	std::wstring chainCols[kPartSlotCount]; // the part's own .rChainCol (what the chain collides with), empty = the template's

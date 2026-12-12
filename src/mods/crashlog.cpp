@@ -1,8 +1,16 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 
 #include "core/log.h"
+#include "core/utils.h"
+#include "core/worker.h"
 
 #include <windows.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <mutex>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -25,24 +33,68 @@ namespace xls::mods {
 // from the game's: counted by the operator new / delete at the end of this file.
 std::atomic<long long> g_ownBytes{0};
 std::atomic<long> g_ownBlocks{0};
+std::atomic<long long> g_tagBytes[kMemTagCount];
+
+} // namespace xls::mods
+
+namespace xls {
+thread_local uint8_t g_memTag = kMemOther;
+
+const char* MemTagName(int tag)
+{
+	static const char* const kNames[kMemTagCount] = {"other", "overlay", "mod files", "parts", "map logic", "network"};
+	return tag >= 0 && tag < kMemTagCount ? kNames[tag] : "?";
+}
+} // namespace xls
+
+namespace xls::mods {
+
+// Each block carries a 16-byte header (keeps malloc's alignment): its size and the tag it was counted under, so a
+// free on another thread takes it off the right part.
+const size_t kOwnHeader = 16;
 
 void* CountedMalloc(size_t size)
 {
-	void* p = malloc(size ? size : 1);
-	if (p) {
-		g_ownBytes += (long long)_msize(p);
-		g_ownBlocks++;
+	auto* raw = (uint8_t*)malloc(size + kOwnHeader);
+	if (!raw) {
+		return nullptr;
 	}
-	return p;
+	uint8_t tag = g_memTag < kMemTagCount ? g_memTag : kMemOther;
+	*(uint32_t*)raw = (uint32_t)size;
+	raw[4] = tag;
+	g_ownBytes += (long long)size;
+	g_tagBytes[tag] += (long long)size;
+	g_ownBlocks++;
+	return raw + kOwnHeader;
 }
 
 void CountedFree(void* p)
 {
 	if (p) {
-		g_ownBytes -= (long long)_msize(p);
+		uint8_t* raw = (uint8_t*)p - kOwnHeader;
+		long long size = *(uint32_t*)raw;
+		g_ownBytes -= size;
+		g_tagBytes[raw[4] < kMemTagCount ? raw[4] : kMemOther] -= size;
 		g_ownBlocks--;
-		free(p);
+		free(raw);
 	}
+}
+
+// "overlay 4.2 MB, mod files 3.1 MB, ..." biggest first
+std::string OwnBreakdown()
+{
+	std::pair<long long, int> parts[kMemTagCount];
+	for (int i = 0; i < kMemTagCount; i++) {
+		parts[i] = {g_tagBytes[i].load(), i};
+	}
+	std::sort(parts, parts + kMemTagCount, [](const auto& a, const auto& b) { return a.first > b.first; });
+	std::string out;
+	for (const auto& [bytes, tag] : parts) {
+		if (bytes >= 51 * 1024) {
+			out += FormatA("%s%s %.1f MB", out.empty() ? "" : ", ", MemTagName(tag), (double)bytes / (1024.0 * 1024.0));
+		}
+	}
+	return out;
 }
 
 namespace {
@@ -150,6 +202,7 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS* info)
 	dump("edi", c->Edi, 16);
 	dump("ebp", c->Ebp, 16);
 #endif
+	WorkerCrashDump(info);
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -170,11 +223,13 @@ void Terminate()
 	catch (const std::exception& e) {
 		type = typeid(e).name();
 		XLS_LOG_ERROR("crash: uncaught C++ exception %s (%s), thread %u.", type.c_str(), e.what(), (unsigned)GetCurrentThreadId());
+		WorkerCrashDump(nullptr);
 		abort();
 	}
 	catch (...) {
 	}
 	XLS_LOG_ERROR("crash: std::terminate: %s, thread %u.", what, (unsigned)GetCurrentThreadId());
+	WorkerCrashDump(nullptr);
 	abort();
 }
 
@@ -282,8 +337,9 @@ void LogSpace(const char* why, const Space& s)
 	XLS_LOG_INFO("memory (%s): committed: %llu MB heap, %llu MB code, %llu MB files; %llu MB in use above 2 GB (none of that "
 	             "fits without Large Address Aware); largest allocations: %s.", why, (unsigned long long)s.privateMb,
 	             (unsigned long long)s.imageMb, (unsigned long long)s.mappedMb, (unsigned long long)s.above2gMb, big);
-	XLS_LOG_INFO("memory (%s): this DLL's own allocations: %.1f MB in %ld blocks (the rest is the game, the graphics driver "
-	             "and other libraries).", why, (double)g_ownBytes.load() / (1024.0 * 1024.0), g_ownBlocks.load());
+	XLS_LOG_INFO("memory (%s): this DLL's own allocations: %.1f MB in %ld blocks (%s; the rest is the game, the graphics "
+	             "driver and other libraries).", why, (double)g_ownBytes.load() / (1024.0 * 1024.0), g_ownBlocks.load(),
+	             OwnBreakdown().c_str());
 }
 
 // Whether the upper 2 GB can be used: an LAA exe on 64-bit Windows, or Wine told to treat it as one
@@ -300,6 +356,144 @@ bool UpperHalfUsable(uint64_t limitMb)
 		return false;
 	}
 	return true;
+}
+
+// What the game loads, by kind: each .arc it opens (overlay.cpp's CreateFile hooks) is read for its table of contents
+// and its files' unpacked sizes are added up by type, then logged once loading has been quiet for 3 s. These are sizes
+// of what was loaded, not of what is held now (the game frees and reloads; textures also have a graphics driver copy).
+// generated 2026-11-19 from the game's .arc files: class hash (~crc32(name) & 0x7fffffff) -> category
+const char* const kFileCats[] = {"textures", "shaders", "sound", "navmesh + AI", "collision", "models", "animation", "effects", "menus", "layout + scripts", "other"};
+const struct { uint32_t hash; uint8_t cat; } kFileTypes[] = {
+	{0x241f5deb, 0}, // rTexture
+	{0x02358e1a, 1}, // rShaderPackage
+	{0x7e33a16c, 2}, // rSoundPackage
+	{0x58a15856, 5}, // rModel
+	{0x51fc779f, 4}, // rCollision
+	{0x76820d81, 6}, // rMotionList
+	{0x7d1530c2, 2}, // rSoundSourceMusic
+	{0x6d5ae854, 7}, // rEffectList
+	{0x36e29465, 4}, // rHkCollision
+	{0x56cf93d4, 3}, // rAINavigationMeshList
+	{0x1bcc4966, 2}, // rSoundRequest
+	{0x3fda9b90, 8}, // rFlashMessage
+	{0x20fa758c, 8}, // rFlash
+	{0x12191ba1, 7}, // rEffectProvider
+	{0x37b53731, 3}, // rIntelligenceBox
+	{0x257d2f7c, 5}, // rSwingModel
+	{0x711bd05e, 9}, // rObjSet
+	{0x2739b57c, 5}, // rGrass
+	{0x4c0db839, 9}, // rScheduler
+	{0x1c775347, 9}, // rSceneBox2
+	{0x4ca26828, 2}, // rSoundMotionSe
+	{0x5af4e4fe, 6}, // rMotion
+	{0x66b45610, 3}, // rAIFSM
+	{0x39c52040, 9}, // rCameraList
+	{0x69a5c538, 5}, // rDeformWeightMap
+	{0x30fc745f, 2}, // rSoundSubMixer
+	{0x02833703, 7}, // rEffectStrip
+	{0x5f36b659, 3}, // rAIWayPoint
+	{0x2d12e086, 2}, // rSoundRandom
+	{0x67015ae5, 4}, // rWaterBoundary
+	{0x2e590330, 9}, // rScrList
+	{0x38f66fc3, 2}, // rSoundSeGenerator
+	{0x167dbbff, 2}, // rSoundStreamRequest
+	{0x2c14d261, 4}, // rAreaHitLayout
+	{0x5cc5c1e2, 9}, // rInitPosSet
+	{0x55ef9710, 4}, // rHavokLinkCollisionLayout
+	{0x552e1b82, 9}, // rAreaSetLayout
+	{0x276de8b7, 7}, // rEffect2D
+	{0x2a9fbcec, 3}, // rHmGenerator
+	{0x0de13237, 3}, // rThinkPlanAI
+	{0x62a68441, 3}, // rThinkTable
+	{0x018735a6, 4}, // rHkMaterial
+	{0x20a81bf0, 3}, // rAIPositionEvaluationFuncList
+	{0x0253f147, 4}, // rHit
+	{0x50f3721f, 3}, // rThinkScript
+	{0x7494f854, 4}, // rHavokConstraintLayout
+	{0x4e397417, 7}, // rEffectAnim
+	{0x4857fd94, 2}, // rPlanetReverb
+	{0x0dadab62, 9}, // rObjAdj
+	{0x6f62d575, 0}, // rTexDetailEdit
+	{0x73850d05, 9}, // rArchive
+	{0x271d08fe, 2}, // rSoundSequenceSe
+	{0x75967ad6, 4}, // rDynamicSbc
+	{0x6a5cdd23, 5}, // rOccluder
+	{0x56cf8411, 4}, // rAreaBarrierEdit
+	{0x2cc70a66, 8}, // rFlashDef
+	{0x3e363245, 5}, // rChain
+	{0x64bfe66d, 8}, // rBtnAct
+	{0x2350e584, 4}, // rCollisionObj
+	{0x5a7fea62, 9}, // rCnsIK
+	{0x1ae50150, 9}, // rVertices
+	{0x0437bcf2, 5}, // rGrassWind
+	{0x1c635f38, 9}, // rMaterialSkipList
+	{0x0ecd7df4, 2}, // rSoundCurveSet
+	{0x27d81c81, 9}, // rFieldSet
+	{0x7808ea10, 9}, // rRenderTargetTexture
+	{0x753b3a8c, 4}, // rHavokVehicleData
+	{0x31ac0b5c, 4}, // rScrCollisionArea
+	{0x755bdd19, 9}, // rPlanetEQ
+	{0x0026e7ff, 5}, // rChainCol
+	{0x745dab77, 9}, // rPlanetVibration
+	{0x4323d83a, 9}, // rSceneTexture
+	{0x40d14033, 8}, // rFlashFontConfig
+	{0x0315e81f, 2}, // rSoundDirectionalSet
+	{0x358012e8, 9}, // rVibration
+};
+
+const int kFileCatCount = sizeof(kFileCats) / sizeof(kFileCats[0]);
+
+struct FileTally {
+	uint64_t bytes[kFileCatCount] = {};
+	uint32_t files[kFileCatCount] = {};
+	uint32_t arcs = 0;
+	uint64_t disk = 0;
+	DWORD first = 0, last = 0;
+	std::vector<std::pair<uint64_t, std::string>> biggest; // unpacked size, file name (top 3)
+};
+std::mutex g_fileMutex;
+FileTally g_files;
+
+int FileCat(uint32_t hash)
+{
+	for (const auto& t : kFileTypes) {
+		if (t.hash == hash) {
+			return t.cat;
+		}
+	}
+	return kFileCatCount - 1;
+}
+
+void LogFilesLoaded()
+{
+	FileTally t;
+	{
+		std::lock_guard<std::mutex> lock(g_fileMutex);
+		if (!g_files.arcs || GetTickCount() - g_files.last < 3000) {
+			return;
+		}
+		t = std::move(g_files);
+		g_files = FileTally();
+	}
+	int order[kFileCatCount];
+	for (int i = 0; i < kFileCatCount; i++) {
+		order[i] = i;
+	}
+	std::sort(order, order + kFileCatCount, [&](int a, int b) { return t.bytes[a] > t.bytes[b]; });
+	uint64_t total = 0;
+	std::string kinds;
+	for (int i : order) {
+		total += t.bytes[i];
+		if (t.files[i]) {
+			kinds += FormatA("%s%s %.1f MB (%u)", kinds.empty() ? "" : ", ", kFileCats[i], t.bytes[i] / 1048576.0, t.files[i]);
+		}
+	}
+	std::string big;
+	for (const auto& [bytes, name] : t.biggest) {
+		big += FormatA("%s%s %.1f MB", big.empty() ? "" : ", ", name.c_str(), bytes / 1048576.0);
+	}
+	XLS_LOG_INFO("memory: files loaded (%.1f s, %u archives, %.1f MB on disk, %.1f MB unpacked): %s; biggest archives: %s.",
+	             (t.last - t.first) / 1000.0, t.arcs, t.disk / 1048576.0, total / 1048576.0, kinds.c_str(), big.c_str());
 }
 
 DWORD WINAPI SpaceThread(LPVOID)
@@ -320,7 +514,11 @@ DWORD WINAPI SpaceThread(LPVOID)
 		                   : "2 GB: the game stops with ERR08 when that runs out, see the Large Address Aware section of LP2-MODS.md");
 	}
 	uint64_t lastFree = ~0ull, lowest = ~0ull;
-	for (;; Sleep(30000)) {
+	for (int tick = 0;; tick++, Sleep(1000)) {
+		LogFilesLoaded();
+		if (tick % 30) {
+			continue;
+		}
 		Space s = MeasureSpace();
 		lowest = s.freeMb < lowest ? s.freeMb : lowest;
 		if (lastFree == ~0ull || s.freeMb + 64 <= lastFree || s.freeMb >= lastFree + 64) {
@@ -331,6 +529,58 @@ DWORD WINAPI SpaceThread(LPVOID)
 	return 0;
 }
 
+}
+
+void MemoryArcOpened(const wchar_t* path)
+{
+	HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+	if (h == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	uint8_t head[8];
+	DWORD got = 0;
+	LARGE_INTEGER size{};
+	GetFileSizeEx(h, &size);
+	std::vector<uint8_t> toc;
+	if (ReadFile(h, head, 8, &got, nullptr) && got == 8 && memcmp(head, "ARC\0", 4) == 0) {
+		uint16_t count = *(uint16_t*)(head + 6);
+		toc.resize(80 * (size_t)count);
+		if (!ReadFile(h, toc.data(), (DWORD)toc.size(), &got, nullptr) || got != toc.size()) {
+			toc.clear();
+		}
+	}
+	CloseHandle(h);
+	if (toc.empty()) {
+		return;
+	}
+	uint64_t bytes[kFileCatCount] = {};
+	uint32_t files[kFileCatCount] = {};
+	uint64_t all = 0;
+	for (size_t at = 0; at + 80 <= toc.size(); at += 80) {
+		int cat = FileCat(*(uint32_t*)&toc[at + 64]);
+		uint32_t unpacked = *(uint32_t*)&toc[at + 72] & 0x1fffffff;
+		bytes[cat] += unpacked;
+		files[cat]++;
+		all += unpacked;
+	}
+	const wchar_t* slash = wcsrchr(path, L'\\');
+	std::string name = WideToUtf8(slash ? slash + 1 : path);
+	std::lock_guard<std::mutex> lock(g_fileMutex);
+	DWORD now = GetTickCount();
+	g_files.first = g_files.arcs ? g_files.first : now;
+	g_files.last = now;
+	g_files.arcs++;
+	g_files.disk += (uint64_t)size.QuadPart;
+	for (int i = 0; i < kFileCatCount; i++) {
+		g_files.bytes[i] += bytes[i];
+		g_files.files[i] += files[i];
+	}
+	auto& big = g_files.biggest;
+	big.push_back({all, name});
+	std::sort(big.begin(), big.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	if (big.size() > 3) {
+		big.resize(3);
+	}
 }
 
 void MemoryLogNow(const char* why)

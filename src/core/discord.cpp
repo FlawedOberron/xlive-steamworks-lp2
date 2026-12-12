@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "core/discord.h"
 
 #include "api/xsession.h"
@@ -382,6 +383,7 @@ void HandleFrame(Connection& c, uint32_t op, const std::string& text, bool* read
 
 DWORD WINAPI Worker(LPVOID)
 {
+	MemScope memScope(kMemNetwork);
 	Connection c;
 	const int64_t started = (int64_t)time(nullptr);
 	DWORD nextTry = 0;

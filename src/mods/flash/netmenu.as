@@ -1,5 +1,5 @@
-// LP2 mods: a sixth Options entry, Network, below the game's five (flash\option\id500_PC). Its
-// panel is a copy of the Controls panel (mc_subMenu1) showing five rows. The ring menu's own
+// LP2 mods: a sixth Options entry, Mod Settings (network and graphics), below the game's five (flash\option\id500_PC). Its
+// panel is a copy of the Controls panel (mc_subMenu1) showing all eight rows. The ring menu's own
 // script (mc_main, frame 15) drives the game's entries; ours wraps its main phase and focus and
 // runs its own panel phase. Values live in the DLL (netmenu.cpp): ExternalInterface "evnt" 990
 // asks for them, 991 (row, step) changes one; the DLL answers through _root.lp2NetSet.
@@ -8,12 +8,12 @@ var lp2NetWasOver = false; // the mouse was over our entry last frame (select on
 var lp2NetMain;
 var lp2NetFocus;
 var lp2NetAngle = -48; // the game's entries sit at 32, 16, 0, -16, -32
-var lp2NetTexts = new Array("NETWORK","","","","","","","","","","");
-var lp2NetRows = 5;
-// Our texts are MsgOption messages 401-419 (the DLL adds them to every language of the message
+var lp2NetTexts = new Array("MOD SETTINGS","","","","","","","","","","","","","","","","");
+var lp2NetRows = 8;
+// Our texts are MsgOption messages 401-429 (the DLL adds them to every language of the message
 // file); English when they are missing.
 var lp2NetBase = 401;
-var lp2NetEnglish = new Array("NETWORK","Share Custom Parts","Receive Custom Parts","Upload Speed","Auto","Custom parts sharing and upload speed for online play.","Let other players download and see your custom parts.","Which of other players\' custom parts to download and show. Any others show a stock set of their faction.","Upload speed to each player for custom parts and maps. Lower it on a slow connection.","Update Automatically","Download and install new versions of the mod when the game starts.","Matchmaking Distance","Close","Region","Far","Worldwide","How far away to look for online games. Nearer games usually connect better; Worldwide finds the most.","Lore-Accurate","Lore-Adjacent","All");
+var lp2NetEnglish = new Array("MOD SETTINGS","Share Custom Parts","Receive Custom Parts","Upload Speed","Auto","Online play, updates and extra graphics.","Let other players download and see your custom parts.","Which of other players\' custom parts to download and show. Any others show a stock set of their faction.","Upload speed to each player for custom parts and maps. Lower it on a slow connection.","Update Automatically","Download and install new versions of the mod when the game starts.","Matchmaking Distance","Close","Region","Far","Worldwide","How far away to look for online games. Nearer games usually connect better; Worldwide finds the most.","Lore-Accurate","Lore-Adjacent","All","Ambient Occlusion","Low","High","Bounce Light","DirectX 11 only","Soft shadows where surfaces meet. Uses the graphics card.","Light and colour reflected between nearby surfaces. Needs Ambient Occlusion on.","Language","The game\'s text language. Changes when the game next starts.");
 function lp2NetMsg(i)
 {
    var s = Message["get"]("MsgOption",lp2NetBase + i);
@@ -28,6 +28,15 @@ function lp2NetOnOff(on)
    var s = Message["get"]("MsgOption",91 + (on ? 1 : 0));
    return s == undefined || s == "" ? (on ? "On" : "Off") : s;
 }
+function lp2NetAo(g)
+{
+   var v = g.charAt(0);
+   return v == "x" ? lp2NetMsg(24) : v == "0" ? lp2NetOnOff(false) : lp2NetMsg(20 + Number(v));
+}
+function lp2NetBounce(g)
+{
+   return g.charAt(0) == "x" ? lp2NetMsg(24) : lp2NetOnOff(g.charAt(1) == "1");
+}
 function lp2NetReceive(v)
 {
    return v == "0" ? lp2NetOnOff(false) : lp2NetMsg(16 + Number(v));
@@ -36,9 +45,10 @@ function lp2NetReceive(v)
 // distance "0"-"3" (Close, Region, Far, Worldwide). The texts are kept
 // and put back every frame: the copied panel's text fields come back with their authored text when
 // the rows change frames.
-function lp2NetSet(share, receive, rate, update, distance)
+// graphics: "x" (this exe can't) or ambient occlusion "0"-"2" and bounce light "0" / "1", as one text; language: its name.
+function lp2NetSet(share, receive, rate, update, distance, graphics, language)
 {
-   lp2NetTexts = new Array(lp2NetMsg(0),lp2NetMsg(1),lp2NetOnOff(share == "1"),lp2NetMsg(2),lp2NetReceive(receive),lp2NetMsg(3),rate == "" ? lp2NetMsg(4) : rate,lp2NetMsg(9),lp2NetOnOff(update == "1"),lp2NetMsg(11),lp2NetMsg(12 + Number(distance)));
+   lp2NetTexts = new Array(lp2NetMsg(0),lp2NetMsg(1),lp2NetOnOff(share == "1"),lp2NetMsg(2),lp2NetReceive(receive),lp2NetMsg(3),rate == "" ? lp2NetMsg(4) : rate,lp2NetMsg(9),lp2NetOnOff(update == "1"),lp2NetMsg(11),lp2NetMsg(12 + Number(distance)),lp2NetMsg(20),lp2NetAo(graphics),lp2NetMsg(23),lp2NetBounce(graphics),lp2NetMsg(27),language);
    lp2NetApply(_root.mc_main);
    return true;
 }
@@ -62,10 +72,10 @@ function lp2NetApply(m)
       i++;
    }
 }
-// The help line at the bottom: 0 the entry, 1-5 a row.
+// The help line at the bottom: 0 the entry, 1-8 a row.
 function lp2NetHint(n)
 {
-   _root.mc_CINESCO.cinescoMsg(lp2NetMsg(n == 5 ? 16 : n == 4 ? 10 : 5 + n));
+   _root.mc_CINESCO.cinescoMsg(lp2NetMsg(n == 8 ? 28 : n == 7 ? 26 : n == 6 ? 25 : n == 5 ? 16 : n == 4 ? 10 : 5 + n));
 }
 function lp2NetMouseOn(mc)
 {
@@ -268,13 +278,13 @@ function lp2NetInstall(m)
       p["mc_txtSubMenu" + i]._visible = false;
       i++;
    }
-   m.lp2NetItem = new MenuItem(p,new Array("SUB1_1","SUB1_2","SUB1_3","SUB1_4","SUB1_5"),true,0,5,true);
+   m.lp2NetItem = new MenuItem(p,new Array("SUB1_1","SUB1_2","SUB1_3","SUB1_4","SUB1_5","SUB1_6","SUB1_7","SUB1_8"),true,0,8,true);
    lp2NetMain = m.phaseMainMenu;
    lp2NetFocus = m.focusMainMenu;
    m.phaseMainMenu = lp2NetMainPhase;
    m.focusMainMenu = lp2NetFocusAll;
    m.onEnterFrame = lp2NetMainPhase;
-   lp2NetTexts = new Array(lp2NetMsg(0),lp2NetMsg(1),"",lp2NetMsg(2),"",lp2NetMsg(3),"",lp2NetMsg(9),"",lp2NetMsg(11),""); // values come from the DLL
+   lp2NetTexts = new Array(lp2NetMsg(0),lp2NetMsg(1),"",lp2NetMsg(2),"",lp2NetMsg(3),"",lp2NetMsg(9),"",lp2NetMsg(11),"",lp2NetMsg(20),"",lp2NetMsg(23),"",lp2NetMsg(27),""); // values come from the DLL
    t6.txt_Menu.text = lp2NetTexts[0];
    flash.external.ExternalInterface.call("evnt",990,0);
 }

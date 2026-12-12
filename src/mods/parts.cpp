@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/parts.h"
 #include "mods/lp2.h"
 
@@ -75,6 +76,9 @@ bool ParseManifest(const Bytes& text, const std::wstring& source, PartSet* set)
 	set->id = root["id"].GetString(std::string());
 	set->name = root["name"].GetString(std::string());
 	set->faction = root["faction"].GetString("ALL");
+	set->uid = root["uid"].GetString(std::string());
+	set->version = (int)root["version"].GetInt(0);
+	set->packed = root["packed"].GetInt(0);
 	set->source = source;
 	bool idOk = !set->id.empty() && std::all_of(set->id.begin(), set->id.end(), [](char c) { return isalnum((unsigned char)c) != 0; });
 	if (!idOk) {
@@ -1446,6 +1450,7 @@ void SetCarrierWorn(int cat, int item, int i)
 
 DWORD WINAPI WarmCarrierCache(LPVOID)
 {
+	MemScope memScope(kMemParts);
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
 	size_t bytes = 0;
 	DWORD start = GetTickCount();
@@ -1480,6 +1485,7 @@ void PartsSyncInit();
 
 void BuildPackages()
 {
+	MemScope memScope(kMemParts);
 	PartsLoad();
 	RemoveTree(Cfg().modCacheDir + L"parts\\loose\\"); // loose copies from lp2-partpkg 6/7
 	// Sets in id order. Every set is worn through the carrier (no slot of its own any more).
@@ -1613,6 +1619,7 @@ const uint32_t kUnlockMask[kPartSlotCount] = {0x50710, 0x50730, 0x50770, 0x50750
 
 DWORD WINAPI UnlockThread(LPVOID param)
 {
+	MemScope memScope(kMemParts);
 	uint32_t gamePtr = (uint32_t)(uintptr_t)param;
 	bool logged = false;
 	for (;;) {
@@ -1990,6 +1997,7 @@ std::wstring NameRemotePartDir(const std::string& hash, const std::wstring& dir)
 
 DWORD WINAPI RemoteSetThread(LPVOID param)
 {
+	MemScope memScope(kMemParts);
 	std::unique_ptr<RemoteJob> job((RemoteJob*)param);
 	const std::string& hash = job->hash;
 	std::wstring dir = RemotePartDir(hash);
@@ -3843,6 +3851,7 @@ void PartsIndex(std::unordered_map<std::wstring, std::wstring>* index)
 
 bool PartsCarrierRedirect(const std::wstring& path, std::wstring* out)
 {
+	MemScope memScope(kMemParts);
 	// a carrier slot's archive <pfx><0e|2e><slot>[<colour>].arc in its package
 	std::wstring lower = LowerW(path);
 	if (lower.find(L"\\modcache\\parts\\pkg\\carrier_") == std::wstring::npos) {

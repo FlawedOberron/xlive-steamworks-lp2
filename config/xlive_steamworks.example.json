@@ -7,6 +7,11 @@
 		"debugger": false         // also OutputDebugString
 	},
 
+	"game": {
+		"language": "en"          // text language: en fr de it es pl ru ja (also Options > Mod Settings > Language; from the next start).
+		                          // Missing: taken from the game's registry value once (else English) and saved here.
+	},
+
 	"update": {
 		"auto": false             // true: release builds install a newer GitHub release's xlive.dll (runs from the next start)
 	},

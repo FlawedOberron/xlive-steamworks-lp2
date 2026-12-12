@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/packages.h"
 
@@ -236,6 +237,7 @@ void OnewayInstall(unsigned char* base)
 
 void OnewaySetMap(const MapPhysics* physics)
 {
+	MemScope memScope(kMemMapLogic);
 	g_volumes = physics ? physics->oneway : std::vector<OnewayVolume>();
 	g_logged.assign(g_volumes.size(), false);
 	g_last.clear();

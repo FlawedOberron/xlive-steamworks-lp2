@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/packages.h"
 #include "mods/parts.h"
@@ -344,6 +345,7 @@ bool MapsWanted()
 
 void MapsRebind(int slot, int base, int size, const std::vector<std::string>& preload)
 {
+	MemScope memScope(kMemModFiles);
 	if (slot != 13 && slot != 14) {
 		return;
 	}
@@ -643,6 +645,7 @@ bool InstallRandomPick(uint8_t* base, int build);
 // pickers can still be encrypted when MapsTryInstall succeeds).
 void MapsPatchPickers(unsigned char* base)
 {
+	MemScope memScope(kMemModFiles);
 	if (g_maps.empty()) {
 		return;
 	}
@@ -722,6 +725,7 @@ bool InstallRandomPick(uint8_t* base, int build)
 // Called from the worker until it returns true (the code must be decrypted first).
 bool MapsTryInstall(unsigned char* base)
 {
+	MemScope memScope(kMemModFiles);
 	for (int build = 0; build < kBuildCount; build++) {
 		if (GameBuild() >= 0 && build != GameBuild()) {
 			continue;

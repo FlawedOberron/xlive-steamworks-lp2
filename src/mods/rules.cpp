@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/package.h"
 #include "mods/packages.h"
@@ -295,6 +296,7 @@ struct Rules {
 	int lives = 0; // Survival lives per player (Elimination) or team (Team Elimination)
 	bool team = false;
 	bool harmonizer = false; // the Campaign's Harmonizer (auto heal when low) in VS matches too
+	std::string mode;        // the host's custom game mode (GameModes package name; "" = the stock rules)
 	int grapple = kGrappleDefault; // kGrappleScales index
 	int anchorSpeed = kAnchorSpeedDefault; // the same, less Off
 	int fall = 0; // kThresholdScales index
@@ -395,7 +397,7 @@ const uint8_t* WeaponEntry(const uint8_t* weapon)
 
 std::string Format(const Rules& r)
 {
-	return FormatA("ammo=%d;grenades=%d;secondary=%d;magazines=%d;survival=%d;lives=%d;team=%d;harmonizer=%d;grapple=%d;stagger=%d;radar=%d;detectp=%d;detectv=%d;anchor=%d;fall=%d;gcount=%d;gpick=%d;qres=%d;rnd=%d;sw=%d;rteam=%d;sexp=%d;sanc=%d;smel=%d;mshot=%d;mthr=%d;kpush=%d;vswmag=%d;vsmag=%d;shead=%d;sair=%d;sairh=%d;vteam=%d;venemy=%d;spawn=%d;sarea=%d;sdist=%d;spost=%d;socc=%d;steng=%d;agr=%d", r.ammo, r.grenades, r.secondary, r.supply, r.survival, r.lives, r.team, r.harmonizer, r.grapple, r.stagger, r.radar, r.detectPlayers, r.detectVs, r.anchorSpeed, r.fall, r.grenadeCount, r.grenadePickup, r.quickResupply, r.rounds, r.switchEvery, r.radarTeam, r.staggerExplosion, r.staggerAnchor, r.staggerMelee, r.massive, r.massiveThreshold, r.push, r.supplyVsWeapon, r.supplyVs, r.staggerHead, r.staggerAir, r.staggerAirHead, r.voiceTeam, r.voiceEnemy, r.spawnPick, r.spawnArea, r.spawnDistance, r.spawnPosts, r.staggerEvery, r.spawnTeng, r.airGrapple);
+	return FormatA("ammo=%d;grenades=%d;secondary=%d;magazines=%d;survival=%d;lives=%d;team=%d;harmonizer=%d;grapple=%d;stagger=%d;radar=%d;detectp=%d;detectv=%d;anchor=%d;fall=%d;gcount=%d;gpick=%d;qres=%d;rnd=%d;sw=%d;rteam=%d;sexp=%d;sanc=%d;smel=%d;mshot=%d;mthr=%d;kpush=%d;vswmag=%d;vsmag=%d;shead=%d;sair=%d;sairh=%d;vteam=%d;venemy=%d;spawn=%d;sarea=%d;sdist=%d;spost=%d;socc=%d;steng=%d;agr=%d", r.ammo, r.grenades, r.secondary, r.supply, r.survival, r.lives, r.team, r.harmonizer, r.grapple, r.stagger, r.radar, r.detectPlayers, r.detectVs, r.anchorSpeed, r.fall, r.grenadeCount, r.grenadePickup, r.quickResupply, r.rounds, r.switchEvery, r.radarTeam, r.staggerExplosion, r.staggerAnchor, r.staggerMelee, r.massive, r.massiveThreshold, r.push, r.supplyVsWeapon, r.supplyVs, r.staggerHead, r.staggerAir, r.staggerAirHead, r.voiceTeam, r.voiceEnemy, r.spawnPick, r.spawnArea, r.spawnDistance, r.spawnPosts, r.staggerEvery, r.spawnTeng, r.airGrapple) + ";gm=" + r.mode;
 }
 
 Rules Parse(const std::string& s)
@@ -456,6 +458,10 @@ Rules Parse(const std::string& s)
 	}
 	r.supplyVsWeapon = small("vswmag=", 101, 0);
 	r.supplyVs = small("vsmag=", 101, 0);
+	size_t gm = s.find(";gm=");
+	if (gm != std::string::npos) {
+		r.mode = s.substr(gm + 4, s.find(';', gm + 4) == std::string::npos ? std::string::npos : s.find(';', gm + 4) - gm - 4);
+	}
 	return r;
 }
 
@@ -465,6 +471,7 @@ std::atomic<int> g_menu[kRows];
 Rules Own()
 {
 	Rules r;
+	r.mode = ModePicked();
 	r.radar = g_radarMode;
 	r.detectPlayers = g_radarPlayers;
 	r.detectVs = g_radarVs;
@@ -1317,6 +1324,7 @@ void StaggerInstall(uint8_t* base, int build)
 // Once a second: the lobby owner's rules (ours outside lobbies or until the owner's arrive).
 DWORD WINAPI SyncThread(LPVOID)
 {
+	MemScope memScope(kMemNetwork);
 	std::string logged, published = Format(Own());
 	for (;; Sleep(1000)) {
 		Rules r = Own();
@@ -1389,6 +1397,7 @@ DWORD WINAPI SyncThread(LPVOID)
 			r.lives = (at == std::string::npos ? 0 : atoi(s.c_str() + at + 9)) + 1;
 			r.team = s.find("team=1") != std::string::npos;
 		}
+		ModeSetLobby(r.mode);
 		g_ammo = r.ammo;
 		g_grenades = r.grenades;
 		g_secondary = r.secondary;
@@ -2265,6 +2274,7 @@ void __attribute__((thiscall)) HudUpdate(uint8_t* hud)
 	}
 	LivesTick();
 	ModeFrame();
+	SoundsFrame();
 	JeepFrame();
 	VoiceFrame();
 	RespawnFrame();
@@ -3821,7 +3831,7 @@ enum SetupPage { kSetupTop, kSetupOptions, kSetupSection, kSetupTypes, kSetupEnt
 enum SetupKind { kKindValue, kKindNav, kKindHeader, kKindOwn };
 const int kOwnBulletStagger = 100; // a kKindOwn row's arg for the rules byte 0x36 (not an extras key)
 const int kFillerArg = -1;         // a blank kKindHeader row filling a short page
-enum SetupAction { kActNone, kActTypes, kActType, kActOptions, kActCreate, kActSection, kActDefault, kActProfile, kActBots, kActRadar, kActAnchor, kActStagger, kActSpawning, kActBack };
+enum SetupAction { kActNone, kActTypes, kActType, kActOptions, kActCreate, kActSection, kActDefault, kActProfile, kActBots, kActRadar, kActAnchor, kActStagger, kActSpawning, kActBack, kActCustom };
 const char* const kBotRuleKeys[] = {"bots", "botDifficulty", "botBrain", "botPersona", "botTaunts", "radar", "radarPlayers", "radarVs", "anchorRange", "anchorSpeed", "fallStagger", "grenadeCount", "grenadePickup", "quickResupply", "rounds", "switchSides", "radarTeam",
 	"explosionStagger", "anchorStagger", "meleeStagger", "massiveShot", "massiveThreshold", "knockdownPush", "vsWeaponSupply", "vsSupply", "headStagger", "airStagger", "airHeadStagger", "voiceTeam", "voiceEnemy",
 	"spawning", "spawnArea", "spawnDistance", "spawnPosts", "staggerEvery", "spawnTeng", "airGrapple"};
@@ -3903,7 +3913,11 @@ void SetupBuild(const uint8_t* rules)
 	switch (at.page) {
 	case kSetupTop: {
 		g_setupTitle = "Game Setup";
-		navRow(kKindNav, kActTypes, 0, "Game Mode", GameTypeName(GameTypeOf(rules)));
+		{
+			// a custom mode (GameModes package, scripts.cpp) runs on its base's stock rules: shown by its name
+			std::string custom = ModePicked();
+			navRow(kKindNav, kActTypes, 0, "Game Mode", custom.empty() ? GameTypeName(GameTypeOf(rules)) : custom + " (Custom)");
+		}
 		navRow(kKindNav, kActType, GameTypeOf(rules), "Rules", (g_setupProfile.empty() ? "Default" : g_setupProfile) + (g_setupEdited ? " *" : ""));
 		valueRow(0x1b);
 		navRow(kKindNav, kActOptions, 0, "Game Options", ">");
@@ -3977,6 +3991,17 @@ void SetupBuild(const uint8_t* rules)
 		g_setupTitle = "Game Mode";
 		for (int t = 0; t < (int)GameTypes().size(); t++) {
 			navRow(kKindNav, kActType, t, GameTypeName(t), ">");
+		}
+		{
+			// the installed custom modes (GameModes\*.zip, the map editor's Game Mode window exports them)
+			std::vector<ModeInfo> modes = ModesList();
+			if (!modes.empty()) {
+				g_setupRows.push_back(SetupRow{kKindHeader, kNavOffset, kActNone, 0, "Custom Modes", ""});
+				std::string picked = ModePicked();
+				for (size_t i = 0; i < modes.size(); i++) {
+					navRow(kKindNav, kActCustom, (int)i, modes[i].name, (modes[i].name == picked ? "* " : "") + std::string(modes[i].team ? "Teams" : "Free for All"));
+				}
+			}
 		}
 		break;
 	case kSetupEntries:
@@ -4493,6 +4518,12 @@ void BotRulesSync()
 // Keep what carries between types, take the entry's rules, tell the game.
 void SetupPick(uint8_t* screen, uint8_t* rules, const SetupRow& row)
 {
+	for (const SetupAt& at : g_setupStack) {
+		if (at.page == kSetupTypes) {   // a stock game type picked from the Game Mode list: no custom mode (the top page's
+			ModePick("");                // Rules row keeps it: a ruleset for the mode's base type)
+			break;
+		}
+	}
 	if (row.action == kActDefault) {
 		GameRulesDefaults(row.arg, rules);
 		g_setupProfile.clear();
@@ -4610,6 +4641,30 @@ void SetupConfirm(uint8_t* screen, uint8_t* rules)
 		MenuSound(screen, kSoundConfirm);
 		SetupPick(screen, rules, row);
 		break;
+	case kActCustom: {
+		// a custom mode: its base's stock rules (Teams: Team Elimination - Kills, Free for All: Elimination - Kills) unless the
+		// current game type already plays that way, then the mode's name in mode.txt for the match's ModeLoad
+		std::vector<ModeInfo> modes = ModesList();
+		if (row.arg < 0 || row.arg >= (int)modes.size()) {
+			break;
+		}
+		const ModeInfo& m = modes[row.arg];
+		MenuSound(screen, kSoundConfirm);
+		bool teamNow = rules[kRuleMain] == 1 || rules[kRuleMain] == 2;
+		if (teamNow != m.team || rules[kRuleMain] > 2) {
+			GameRulesDefaults(m.team ? 5 : 1, rules);   // kTypes: team-elimination-kills, elimination-kills
+			g_setupProfile.clear();
+			g_setupEdited = false;
+			BotRulesSync();
+			PushRules(screen, rules);
+		}
+		ModePick(m.name);
+		GameRulesSaveCurrent(rules, g_setupProfile, g_setupEdited);
+		XLS_LOG_INFO("mods: game rules: custom mode \"%s\" (%s) on %s.", m.name.c_str(), m.team ? "teams" : "free for all", GameTypeName(GameTypeOf(rules)).c_str());
+		g_setupStack.resize(1);
+		SetupShow(screen, rules);
+		break;
+	}
 	default:
 		break;
 	}
@@ -4819,7 +4874,7 @@ const uint32_t kSetupBlock = 0x5e;
 const int kBlockSize = 0x38;
 void LobbyBlockDerive(uint8_t* block); // after the push hook
 
-enum LobbyKind { kLobbyOwn, kLobbyMenu, kLobbyStock, kLobbyMap };
+enum LobbyKind { kLobbyOwn, kLobbyMenu, kLobbyStock, kLobbyMap, kLobbyMode };
 struct LobbyRow {
 	const char* section;
 	const char* label;
@@ -5097,6 +5152,11 @@ bool LobbyStockShown(uint8_t offset, const uint8_t* b, int c)
 	return offset == 0x01 || StockRow(c, offset);
 }
 
+// The Custom Mode row: none, or a GameModes package that plays as the match does (teams or not: the panel has no game
+// type row to switch it), picked on close.
+std::vector<std::string> g_lobbyModes;
+int g_lobbyModeAt = 0;
+
 std::vector<LobbyLine> LobbyBuild()
 {
 	std::map<std::string, int>& x = GameRulesExtras();
@@ -5105,6 +5165,9 @@ std::vector<LobbyLine> LobbyBuild()
 	std::vector<LobbyLine> lines;
 	if (!g_lobbyMaps.empty()) {
 		lines.push_back({"Match", MapsOnlineText(38 + 14).empty() ? "Map" : MapsOnlineText(38 + 14), g_lobbyMaps[g_lobbyMapAt].name, kLobbyMap, 0});
+	}
+	if (g_lobbyModes.size() > 1) {
+		lines.push_back({"Match", "Custom Mode", g_lobbyModeAt ? g_lobbyModes[g_lobbyModeAt] : "None", kLobbyMode, 0});
 	}
 	auto stock = [&](const char* section, uint8_t offset) {
 		if (LobbyStockShown(offset, b, c)) {
@@ -5181,6 +5244,11 @@ void LobbyPanelStep(const LobbyLine& row, int dir)
 			g_lobbyStockChanged = changed = true;
 		}
 	}
+	else if (row.kind == kLobbyMode && g_lobbyModes.size() > 1) {
+		int n = (int)g_lobbyModes.size();
+		g_lobbyModeAt = (g_lobbyModeAt + dir + n) % n;
+		changed = true;
+	}
 	else if (row.kind == kLobbyMap && !g_lobbyMaps.empty()) {
 		int n = (int)g_lobbyMaps.size();
 		g_lobbyMapAt = (g_lobbyMapAt + dir + n) % n;
@@ -5218,6 +5286,20 @@ void LobbyPanelOpen()
 			break;
 		}
 	}
+	g_lobbyModes.assign(1, std::string());
+	g_lobbyModeAt = 0;
+	if (slots) {
+		bool teams = g_lobbyBlock[kRuleMain] == 1 || g_lobbyBlock[kRuleMain] == 2;
+		std::string picked = ModePicked();
+		for (const ModeInfo& m : ModesList()) {
+			if (m.team == teams || m.name == picked) {
+				if (m.name == picked) {
+					g_lobbyModeAt = (int)g_lobbyModes.size();
+				}
+				g_lobbyModes.push_back(m.name);
+			}
+		}
+	}
 	g_lobbyStockChanged = false;
 	g_lobbyPanelOpen = true;
 	LobbyPanelSnapshot();
@@ -5243,6 +5325,10 @@ void LobbyPanelClose()
 		}
 		memcpy(slots + kSetupBlock, g_lobbyBlock, kBlockSize);
 		memcpy(g_lobbyCarryBlock, g_lobbyBlock, kBlockSize);
+		if (g_lobbyModeAt >= 0 && g_lobbyModeAt < (int)g_lobbyModes.size() && g_lobbyModes[g_lobbyModeAt] != ModePicked()) {
+			ModePick(g_lobbyModes[g_lobbyModeAt]);   // the next match's ModeLoad runs it; members follow the published rules
+			XLS_LOG_INFO("mods: lobby settings: custom mode \"%s\".", g_lobbyModes[g_lobbyModeAt].c_str());
+		}
 		g_lobbyCarry = true;
 		g_setupEdited = true;
 		GameRulesSaveCurrent(g_lobbyBlock, g_setupProfile, true);
@@ -5875,10 +5961,15 @@ PushRulesFn g_pushRulesOriginal = nullptr;
 
 // The bytes the game derives from the rules (category, the random flags, map size): its own push works them out
 // (and sets the create screen's Flash numbers, which nothing shows outside that screen).
+// The push hands its screen on as `this` to every Flash number set (f4a330: movie = screen+0x70), so a null screen
+// crashed on the first one (read 0x70, Tanuki 2026-12-02, twice: lobby panel closed after a stock rule or map change).
+// This stand-in screen's movie is itself, and a movie whose +0x60 is 0 makes the set a no-op (8494d0 / DX9 83a080).
 void LobbyBlockDerive(uint8_t* block)
 {
+	alignas(4) static uint8_t s_noScreen[0x80] = {};
+	*(void**)(s_noScreen + 0x70) = s_noScreen;
 	if (g_pushRulesOriginal) {
-		g_pushRulesOriginal(nullptr, block);
+		g_pushRulesOriginal(s_noScreen, block);
 	}
 }
 SetNumberFn g_setNumber = nullptr;

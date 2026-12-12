@@ -1,5 +1,6 @@
 {
-	// Zoom while the zoom button is held; release to unzoom (on foot).
+	// Zoom while the zoom button is held; release to unzoom (on foot). Mouse / keyboard only:
+	// a controller's zoom button keeps the game's own toggle.
 	"hold_to_aim": true,
 
 	// Split controls: in a VS, an action can take the button of another action.

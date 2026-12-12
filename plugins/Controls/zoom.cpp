@@ -5,7 +5,8 @@
 #include <stdint.h>
 #include <string.h>
 
-// hold_zoom: zoom while the zoom button is held instead of toggling on each press.
+// hold_zoom: zoom while the zoom button is held instead of toggling on each press. Mouse / keyboard only for now:
+// a zoom pressed on a pad keeps the stock toggle (see ZoomKeyDown).
 //
 // Each frame the character's input code (DX11 0x923d30, DX9 0x9143a0) asks its controller "was zoom pressed?"
 // (virtual +0x104, DX11 FUN_00939780: pad+0x3c0 bit 0x100000, set for one frame) and, if so,
@@ -79,11 +80,15 @@ int ZoomState(uint8_t* character, uint8_t** ownerOut, int* levelsOut)
 	return owner[L.level];
 }
 
+bool g_zoomByKey = false; // the last zoom press came from the bound key / mouse button (hold to aim applies)
+
 bool __attribute__((thiscall)) ZoomCheck(uint8_t* self, uint8_t* character)
 {
 	auto check = (CheckFn)(*(void***)self)[0x104 / 4];
 	if (check(self)) {
 		g_zoomRequest = 0;
+		// mouse only for now (2026-11-21): a zoom from the pad stays a toggle, as in the stock game
+		g_zoomByKey = ZoomKeyDown();
 		return true;
 	}
 	const Layout& L = *g_layout;
@@ -103,8 +108,8 @@ bool __attribute__((thiscall)) ZoomCheck(uint8_t* self, uint8_t* character)
 			return true;
 		}
 	}
-	if (!g_settings.holdToAim || level <= 0) {
-		return false; // toggle zoom (hold to aim off), or not zoomed
+	if (!g_settings.holdToAim || level <= 0 || !g_zoomByKey) {
+		return false; // toggle zoom (hold to aim off, or zoomed from a pad), or not zoomed
 	}
 	uint8_t index = self[0x84];
 	if (index >= 16) {

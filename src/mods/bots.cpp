@@ -25,6 +25,7 @@
 // archetype's taunt chance; a failed roll scores appeal 0. The AI Enemy Battle screen's rows (BotMenuOptions) pick
 // the brain (Improved = ours, Stock), one archetype for every bot or a mix, a difficulty that scales the traits
 // (attacker, quickness, grenade, impatient up; calm down) and how often taunts may come.
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/packages.h"
 #include "mods/brains.h"
@@ -2431,6 +2432,7 @@ void __attribute__((thiscall)) CursorFollow(uint8_t* cursor, uint8_t* unit, uint
 
 uint32_t __attribute__((thiscall)) ThinkBody(uint8_t* think, uint8_t* unit)
 {
+	MemScope memScope(kMemMapLogic);
 	CostScope cost(kCostThink);
 	if (think[kThinkSlot] < 16 && unit) {
 		g_slotUnit[think[kThinkSlot]].store(unit, std::memory_order_relaxed); // whose bot it is (Personality)
@@ -2754,6 +2756,7 @@ void BotsInstall(unsigned char* base)
 
 void BotsSetMap(const MapPhysics* physics)
 {
+	MemScope memScope(kMemMapLogic);
 	{
 		std::lock_guard<std::mutex> lock(g_personalityLock); // a new match: its units and slots are new
 		g_personality.clear();

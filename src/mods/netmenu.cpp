@@ -1,5 +1,5 @@
-// Options > Network (the title / pause Options ring menu, flash\option\id500_PC): Share Custom Parts,
-// Receive Custom Parts and Upload Speed, saved to xlive_steamworks.json.
+// Options > Mod Settings (the title / pause Options ring menu, flash\option\id500_PC): the network settings,
+// updates, Ambient Occlusion and Bounce Light (ssgi.cpp), Language (language.cpp), saved to xlive_steamworks.json.
 //
 // Our script (flash/netmenu.as, added to the menu's Flash like the create-match rows) puts a sixth
 // entry under the game's five and runs its panel itself. It talks to us through the menu's
@@ -9,8 +9,8 @@
 // a few sound events). Ours are first numbers the game never sends:
 //   990, 0            the panel was built: send the texts
 //   991, row, step    left / right on a row
-// We answer by calling the script's _root.lp2NetSet(share, receive, speed) through the menu's Flash
-// call (the one rules.cpp uses for its rows). The script's texts are MsgOption messages 401-409,
+// We answer by calling the script's _root.lp2NetSet(share, receive, speed, update, distance, graphics, language) through the menu's Flash
+// call (the one rules.cpp uses for its rows). The script's texts are MsgOption messages 401-427,
 // which NetMenuPatchMessages adds to every language of the message file (packages.cpp, with the
 // map names).
 
@@ -18,6 +18,7 @@
 #include "mods/flash/netmenu.h"
 #include "mods/flash/titlever.h"
 #include "mods/parts.h"
+#include "mods/ssgi.h"
 
 #include "api/xlive.h"
 #include "core/config.h"
@@ -93,9 +94,11 @@ void Push(uint8_t* screen)
 {
 	const Config& c = Cfg();
 	const char* const distances[] = {"0", "1", "2", "3"};
-	FlashArg args[5] = {{0, 4, c.partsShare ? "1" : "0"}, {0, 4, distances[ReceiveIndex(c)]}, {0, 4, kRateNames[RateIndex(c.sendRateKBytes)]},
-	                    {0, 4, c.updateAuto ? "1" : "0"}, {0, 4, distances[c.lobbyDistanceFilter & 3]}};
-	if (!g_flashCall || !g_flashCall(screen, 0, "lp2NetSet", args, 5)) {
+	const char graphics[3] = {SsgiAvailable() ? (char)('0' + c.ambientOcclusion) : 'x', c.bounceLight ? '1' : '0', 0};
+	FlashArg args[7] = {{0, 4, c.partsShare ? "1" : "0"}, {0, 4, distances[ReceiveIndex(c)]}, {0, 4, kRateNames[RateIndex(c.sendRateKBytes)]},
+	                    {0, 4, c.updateAuto ? "1" : "0"}, {0, 4, distances[c.lobbyDistanceFilter & 3]},
+	                    {0, 4, graphics}, {0, 4, LanguageName()}};
+	if (!g_flashCall || !g_flashCall(screen, 0, "lp2NetSet", args, 7)) {
 		XLS_LOG_WARN("mods: network menu: the Options Flash has no lp2NetSet (entry not added).");
 	}
 }
@@ -103,6 +106,26 @@ void Push(uint8_t* screen)
 void Step(int row, int step)
 {
 	const Config& c = Cfg();
+	if (row == 7) {
+		LanguageStep(step);
+		return;
+	}
+	if (row == 5 || row == 6) {
+		if (!SsgiAvailable()) {
+			return;
+		}
+		int ao = c.ambientOcclusion;
+		bool gi = c.bounceLight;
+		if (row == 5) {
+			ao = (ao + 3 + (step < 0 ? -1 : 1)) % 3;
+		}
+		else {
+			gi = !gi;
+		}
+		ConfigSetGraphics(ao, gi);
+		SsgiSet(ao, gi);
+		return;
+	}
 	bool share = c.partsShare, update = c.updateAuto;
 	int receive = ReceiveIndex(c);
 	uint32_t rate = c.sendRateKBytes;
@@ -141,95 +164,132 @@ void Step(int row, int step)
 // labels, Auto, the help lines of the entry and the rows, then the Update Automatically row's label
 // and help line, then the Matchmaking Distance row's label, its four values and help line. Per language block of the message file: 0 Japanese, 1 English, 2 French, 3 Spanish, 4 German, 5 Italian, 6 Korean, 10 Russian,
 // 11 Polish; the rest (the game's unused Czech, Hungarian, Slovak) get English.
-// The Receive row's three values other than Off follow.
+// The Receive row's three values other than Off follow, then Ambient Occlusion, Low, High, Bounce Light, "DirectX 11 only"
+// and the two rows' help lines, then the Language row's label and help line (language.cpp).
 const uint32_t kMsgBase = 401; // the file's message count: ours follow the game's
-const int kMsgCount = 20;
+const int kMsgCount = 29;
 struct NetTexts {
 	uint32_t language;
 	const char* text[kMsgCount];
 };
 const NetTexts kTexts[] = {
-	{1, {"NETWORK", "Share Custom Parts", "Receive Custom Parts", "Upload Speed", "Auto",
-	     "Custom parts sharing and upload speed for online play.",
+	{1, {"MOD SETTINGS", "Share Custom Parts", "Receive Custom Parts", "Upload Speed", "Auto",
+	     "Online play, updates and extra graphics.",
 	     "Let other players download and see your custom parts.",
 	     "Which of other players' custom parts to download and show. Any others show a stock set of their faction.",
 	     "Upload speed to each player for custom parts and maps. Lower it on a slow connection.",
 	     "Update Automatically", "Download and install new versions of the mod when the game starts.",
 	     "Matchmaking Distance", "Close", "Region", "Far", "Worldwide",
 	     "How far away to look for online games. Nearer games usually connect better; Worldwide finds the most.",
-	     "Lore-Accurate", "Lore-Adjacent", "All"}},
-	{0, {"ネットワーク", "カスタムパーツを共有", "カスタムパーツを受信", "アップロード速度", "自動",
-	     "オンラインでのカスタムパーツの共有とアップロード速度を設定します。",
+	     "Lore-Accurate", "Lore-Adjacent", "All",
+	     "Ambient Occlusion", "Low", "High", "Bounce Light", "DirectX 11 only",
+	     "Soft shadows where surfaces meet. Uses the graphics card.",
+	     "Light and colour reflected between nearby surfaces. Needs Ambient Occlusion on.",
+	     "Language", "The game's text language. Changes when the game next starts."}},
+	{0, {"MOD設定", "カスタムパーツを共有", "カスタムパーツを受信", "アップロード速度", "自動",
+	     "オンライン、アップデート、追加グラフィックの設定です。",
 	     "他のプレイヤーがあなたのカスタムパーツをダウンロードして表示できます。",
 	     "ダウンロードして表示する他のプレイヤーのカスタムパーツを選びます。それ以外はその勢力の標準セットで表示します。",
 	     "カスタムパーツとマップを各プレイヤーへ送る速度です。回線が遅い場合は下げてください。",
 	     "自動アップデート", "ゲーム起動時にMODの新しいバージョンをダウンロードしてインストールします。",
 	     "マッチング範囲", "近距離", "地域", "遠距離", "全世界",
 	     "オンラインゲームを探す範囲です。近いほど通信が安定しやすく、全世界が最も多く見つかります。",
-	     "世界観に忠実", "世界観に近い", "すべて"}},
-	{2, {"RÉSEAU", "Partager mes pièces", "Recevoir les pièces", "Vitesse d'envoi", "Auto",
-	     "Partage des pièces personnalisées et vitesse d'envoi en ligne.",
+	     "世界観に忠実", "世界観に近い", "すべて",
+	     "アンビエントオクルージョン", "低", "高", "反射光", "DirectX 11のみ",
+	     "面が接する部分に柔らかい影を加えます。GPUに負荷がかかります。",
+	     "近くの面同士で反射する光と色です。アンビエントオクルージョンが必要です。",
+	     "言語", "ゲームの表示言語です。次回の起動から変更されます。"}},
+	{2, {"RÉGLAGES DU MOD", "Partager mes pièces", "Recevoir les pièces", "Vitesse d'envoi", "Auto",
+	     "Jeu en ligne, mises à jour et options graphiques.",
 	     "Permet aux autres joueurs de télécharger et de voir vos pièces personnalisées.",
 	     "Pièces des autres joueurs à télécharger et afficher. Les autres affichent une tenue de base de leur faction.",
 	     "Vitesse d'envoi vers chaque joueur pour les pièces et les cartes. Réduisez-la si votre connexion est lente.",
 	     "Mise à jour auto", "Télécharge et installe les nouvelles versions du mod au lancement du jeu.",
 	     "Distance de recherche", "Proche", "Région", "Loin", "Monde entier",
 	     "Jusqu'où chercher des parties en ligne. Les parties proches se connectent mieux ; Monde entier en trouve le plus.",
-	     "Fidèles au lore", "Proches du lore", "Toutes"}},
-	{3, {"RED", "Compartir mis piezas", "Recibir piezas", "Velocidad de subida", "Auto",
-	     "Uso compartido de piezas personalizadas y velocidad de subida en línea.",
+	     "Fidèles au lore", "Proches du lore", "Toutes",
+	     "Occlusion ambiante", "Faible", "Élevée", "Lumière réfléchie", "DirectX 11 seulement",
+	     "Ombres douces là où les surfaces se touchent. Sollicite la carte graphique.",
+	     "Lumière et couleur renvoyées entre surfaces proches. Nécessite l'occlusion ambiante.",
+	     "Langue", "Langue des textes du jeu. Prend effet au prochain lancement."}},
+	{3, {"AJUSTES DEL MOD", "Compartir mis piezas", "Recibir piezas", "Velocidad de subida", "Auto",
+	     "Juego en línea, actualizaciones y gráficos adicionales.",
 	     "Permite que otros jugadores descarguen y vean tus piezas personalizadas.",
 	     "Qué piezas de otros jugadores descargar y mostrar. Las demás muestran un equipo básico de su facción.",
 	     "Velocidad de subida a cada jugador para piezas y mapas. Redúcela si tu conexión es lenta.",
 	     "Actualizar automáticamente", "Descarga e instala las nuevas versiones del mod al iniciar el juego.",
 	     "Distancia de búsqueda", "Cerca", "Región", "Lejos", "Todo el mundo",
 	     "Hasta dónde buscar partidas en línea. Las cercanas suelen conectar mejor; Todo el mundo encuentra más.",
-	     "Fieles al lore", "Cercanas al lore", "Todas"}},
-	{4, {"NETZWERK", "Eigene Teile teilen", "Fremde Teile empfangen", "Upload-Tempo", "Auto",
-	     "Teilen eigener Teile und Upload-Tempo im Online-Spiel.",
+	     "Fieles al lore", "Cercanas al lore", "Todas",
+	     "Oclusión ambiental", "Baja", "Alta", "Luz reflejada", "Solo DirectX 11",
+	     "Sombras suaves donde se juntan las superficies. Usa la tarjeta gráfica.",
+	     "Luz y color reflejados entre superficies cercanas. Requiere la oclusión ambiental.",
+	     "Idioma", "Idioma de los textos del juego. Se aplica al volver a iniciar el juego."}},
+	{4, {"MOD-OPTIONEN", "Eigene Teile teilen", "Fremde Teile empfangen", "Upload-Tempo", "Auto",
+	     "Online-Spiel, Updates und zusätzliche Grafik.",
 	     "Andere Spieler können deine eigenen Teile herunterladen und sehen.",
 	     "Welche Teile anderer Spieler geladen und gezeigt werden. Alle anderen zeigen ein Standard-Set ihrer Fraktion.",
 	     "Upload-Tempo pro Spieler für Teile und Karten. Bei langsamer Verbindung verringern.",
 	     "Automatisch aktualisieren", "Lädt neue Versionen der Mod beim Spielstart herunter und installiert sie.",
 	     "Suchentfernung", "Nah", "Region", "Weit", "Weltweit",
 	     "Wie weit nach Online-Spielen gesucht wird. Nähere Spiele verbinden meist besser; Weltweit findet die meisten.",
-	     "Lore-getreu", "Lore-nah", "Alle"}},
-	{5, {"RETE", "Condividi le mie parti", "Ricevi parti", "Velocità di upload", "Auto",
-	     "Condivisione delle parti personalizzate e velocità di upload online.",
+	     "Lore-getreu", "Lore-nah", "Alle",
+	     "Umgebungsverdeckung", "Niedrig", "Hoch", "Reflektiertes Licht", "Nur DirectX 11",
+	     "Weiche Schatten, wo Flächen aufeinandertreffen. Belastet die Grafikkarte.",
+	     "Licht und Farbe zwischen nahen Flächen. Benötigt die Umgebungsverdeckung.",
+	     "Sprache", "Textsprache des Spiels. Gilt ab dem nächsten Spielstart."}},
+	{5, {"OPZIONI MOD", "Condividi le mie parti", "Ricevi parti", "Velocità di upload", "Auto",
+	     "Gioco online, aggiornamenti e grafica aggiuntiva.",
 	     "Consente agli altri giocatori di scaricare e vedere le tue parti personalizzate.",
 	     "Quali parti degli altri giocatori scaricare e mostrare. Le altre mostrano un set base della loro fazione.",
 	     "Velocità di upload verso ogni giocatore per parti e mappe. Riducila con una connessione lenta.",
 	     "Aggiornamento automatico", "Scarica e installa le nuove versioni della mod all'avvio del gioco.",
 	     "Distanza di ricerca", "Vicino", "Regione", "Lontano", "Tutto il mondo",
 	     "Quanto lontano cercare partite online. Quelle vicine si collegano meglio; Tutto il mondo ne trova di più.",
-	     "Fedeli alla lore", "Vicine alla lore", "Tutte"}},
-	{6, {"네트워크", "커스텀 파츠 공유", "커스텀 파츠 수신", "업로드 속도", "자동",
-	     "온라인 플레이의 커스텀 파츠 공유와 업로드 속도를 설정합니다.",
+	     "Fedeli alla lore", "Vicine alla lore", "Tutte",
+	     "Occlusione ambientale", "Bassa", "Alta", "Luce riflessa", "Solo DirectX 11",
+	     "Ombre morbide dove le superfici si toccano. Usa la scheda grafica.",
+	     "Luce e colore riflessi tra superfici vicine. Richiede l'occlusione ambientale.",
+	     "Lingua", "Lingua dei testi del gioco. Si applica al prossimo avvio."}},
+	{6, {"모드 설정", "커스텀 파츠 공유", "커스텀 파츠 수신", "업로드 속도", "자동",
+	     "온라인 플레이, 업데이트, 추가 그래픽을 설정합니다.",
 	     "다른 플레이어가 당신의 커스텀 파츠를 다운로드하고 볼 수 있습니다.",
 	     "다운로드하여 표시할 다른 플레이어의 커스텀 파츠를 선택합니다. 그 외에는 해당 진영의 기본 세트로 표시됩니다.",
 	     "커스텀 파츠와 맵을 각 플레이어에게 보내는 속도입니다. 연결이 느리면 낮추십시오.",
 	     "자동 업데이트", "게임 시작 시 모드의 새 버전을 다운로드하여 설치합니다.",
 	     "매치메이킹 범위", "가까움", "지역", "멀리", "전 세계",
 	     "온라인 게임을 찾을 범위입니다. 가까울수록 연결이 좋고, 전 세계는 가장 많이 찾습니다.",
-	     "설정에 충실", "설정에 가까움", "전체"}},
-	{10, {"СЕТЬ", "Делиться деталями", "Получать детали", "Скорость отдачи", "Авто",
-	      "Обмен своими деталями и скорость отдачи в сетевой игре.",
+	     "설정에 충실", "설정에 가까움", "전체",
+	     "앰비언트 오클루전", "낮음", "높음", "반사광", "DirectX 11 전용",
+	     "면이 맞닿는 곳에 부드러운 그림자를 더합니다. 그래픽 카드를 사용합니다.",
+	     "가까운 면 사이에 반사되는 빛과 색입니다. 앰비언트 오클루전이 필요합니다.",
+	     "언어", "게임의 텍스트 언어입니다. 다음 실행부터 적용됩니다."}},
+	{10, {"НАСТРОЙКИ МОДА", "Делиться деталями", "Получать детали", "Скорость отдачи", "Авто",
+	      "Сетевая игра, обновления и дополнительная графика.",
 	      "Другие игроки смогут скачивать и видеть ваши детали.",
 	      "Какие детали других игроков скачивать и показывать. Остальные заменяются стандартным набором их фракции.",
 	      "Скорость отдачи деталей и карт каждому игроку. Уменьшите при медленном соединении.",
 	      "Автообновление", "Загружать и устанавливать новые версии мода при запуске игры.",
 	     "Дальность поиска", "Близко", "Регион", "Далеко", "Весь мир",
 	      "Как далеко искать сетевые игры. Ближние обычно соединяются лучше; «Весь мир» находит больше всего.",
-	      "По лору", "Близко к лору", "Все"}},
-	{11, {"SIEĆ", "Udostępniaj części", "Odbieraj części", "Prędkość wysyłania", "Auto",
-	      "Udostępnianie własnych części i prędkość wysyłania w grze online.",
+	      "По лору", "Близко к лору", "Все",
+	     "Затенение", "Низкое", "Высокое", "Отражённый свет", "Только DirectX 11",
+	     "Мягкие тени в местах стыка поверхностей. Нагружает видеокарту.",
+	     "Свет и цвет, отражённые между близкими поверхностями. Нужно затенение.",
+	     "Язык", "Язык текста игры. Меняется при следующем запуске."}},
+	{11, {"USTAWIENIA MODA", "Udostępniaj części", "Odbieraj części", "Prędkość wysyłania", "Auto",
+	      "Gra online, aktualizacje i dodatkowa grafika.",
 	      "Inni gracze mogą pobierać i widzieć twoje własne części.",
 	      "Które części innych graczy pobierać i pokazywać. Pozostałe zastępuje standardowy zestaw ich frakcji.",
 	      "Prędkość wysyłania części i map do każdego gracza. Zmniejsz przy wolnym łączu.",
 	      "Aktualizuj automatycznie", "Pobiera i instaluje nowe wersje moda przy uruchomieniu gry.",
 	     "Zasięg wyszukiwania", "Blisko", "Region", "Daleko", "Cały świat",
 	      "Jak daleko szukać gier online. Bliższe zwykle łączą się lepiej; Cały świat znajduje najwięcej.",
-	      "Zgodne z lore", "Bliskie lore", "Wszystkie"}},
+	      "Zgodne z lore", "Bliskie lore", "Wszystkie",
+	     "Okluzja otoczenia", "Niska", "Wysoka", "Światło odbite", "Tylko DirectX 11",
+	     "Miękkie cienie na styku powierzchni. Obciąża kartę graficzną.",
+	     "Światło i kolor odbite między bliskimi powierzchniami. Wymaga okluzji otoczenia.",
+	     "Język", "Język tekstów gry. Zmiana od następnego uruchomienia."}},
 };
 
 uint32_t Read32(const std::vector<uint8_t>& f, size_t at)
@@ -374,7 +434,7 @@ void NetMenuInstall(unsigned char* base)
 			return;
 		}
 	}
-	XLS_LOG_WARN("mods: network menu: Options code not recognised, no Network entry.");
+	XLS_LOG_WARN("mods: network menu: Options code not recognised, no Mod Settings entry.");
 }
 
 }

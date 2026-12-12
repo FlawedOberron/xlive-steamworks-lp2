@@ -813,4 +813,15 @@ bool ControlsMousePressed(int code)
 	return MousePressed(code);
 }
 
+// hold to aim, mouse only: whether the key or mouse button bound to Zoom (key config slot 29) is down right now.
+// A pad's zoom button doesn't show here, so a pad zoom keeps the game's own toggle.
+bool ZoomKeyDown()
+{
+	if (!g_optionsPtr) {
+		g_optionsPtr = kOptionsPtrs[GameBuild()];
+	}
+	int vk = SlotKey(29);
+	return vk && GameInFront() && (GetAsyncKeyState(vk) & 0x8000);
+}
+
 }

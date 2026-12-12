@@ -89,8 +89,74 @@ public:
 	STEAM_CALLBACK(SteamBridge, OnSteamShutdown, SteamShutdown_t);
 };
 
+// The Steam overlay's "closed" callback doesn't always come (seen under Proton, 2026-11-29: opened, never closed), and the
+// game keeps its menus paused while the system UI is up. So while the overlay is open, a new key, mouse button or pad
+// press reaching the game (the open overlay takes the input itself) means it has closed.
+bool g_overlayOpen = false;
+DWORD g_overlayOpenedAt = 0, g_overlayCheckedAt = 0;
+uint8_t g_overlayKeys[256];
+WORD g_overlayPads[4];
+typedef DWORD(WINAPI* XInputGetStateFn)(DWORD, void*);
+
+bool OverlayInput(bool snapshot)
+{
+	bool pressed = false;
+	for (int vk = 1; vk < 255; vk++) {
+		bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+		pressed = pressed || (down && !g_overlayKeys[vk]);
+		g_overlayKeys[vk] = down;
+	}
+	static XInputGetStateFn getState = nullptr;
+	static bool looked = false;
+	if (!looked) {
+		looked = true;
+		for (const char* dll : {"xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll"}) {
+			HMODULE m = GetModuleHandleA(dll);
+			if (m && (getState = (XInputGetStateFn)(void*)GetProcAddress(m, "XInputGetState")) != nullptr) {
+				break;
+			}
+		}
+	}
+	for (DWORD pad = 0; getState && pad < 4; pad++) {
+		uint8_t state[16] = {}; // XINPUT_STATE: packet number, then wButtons
+		WORD buttons = getState(pad, state) == ERROR_SUCCESS ? *(WORD*)(state + 4) : 0;
+		pressed = pressed || (buttons & ~g_overlayPads[pad]) != 0;
+		g_overlayPads[pad] = buttons;
+	}
+	return pressed && !snapshot;
+}
+
+void OverlayWatch()
+{
+	if (!g_overlayOpen) {
+		return;
+	}
+	DWORD now = GetTickCount();
+	if (now - g_overlayCheckedAt < 50) {
+		return;
+	}
+	g_overlayCheckedAt = now;
+	DWORD pid = 0;
+	HWND front = GetForegroundWindow();
+	if (front) {
+		GetWindowThreadProcessId(front, &pid);
+	}
+	// the keys that opened it may still be down: only presses from a second in count
+	bool settled = now - g_overlayOpenedAt >= 1000;
+	if (OverlayInput(!settled || pid != GetCurrentProcessId())) {
+		g_overlayOpen = false;
+		XLS_LOG_INFO("steam: input reached the game while the overlay was open: Steam didn't say it closed, treating it as closed.");
+		NotifySystemUi(false);
+	}
+}
+
 void SteamBridge::OnOverlayActivated(GameOverlayActivated_t* p)
 {
+	g_overlayOpen = p->m_bActive != 0;
+	g_overlayOpenedAt = g_overlayCheckedAt = GetTickCount();
+	if (g_overlayOpen) {
+		OverlayInput(true);
+	}
 	XLS_LOG_DEBUG("steam: overlay %s.", p->m_bActive ? "opened" : "closed");
 	NotifySystemUi(p->m_bActive != 0);
 }
@@ -216,6 +282,25 @@ extern "C" void __cdecl SteamWarningHook(int severity, const char* message)
 
 }
 
+// How much of the game's address space Steam takes: the in-use total around SteamAPI_Init, and Steam's own modules.
+// Ones loaded before it (the overlay; steamclient by the exe's DRM wrapper) stay whoever does the Steam calls.
+static void LogSteamModules(const char* when)
+{
+	uint64_t used = 0;
+	MEMORY_BASIC_INFORMATION mbi;
+	for (uintptr_t at = 0x10000; at < 0x7fff0000u && VirtualQuery((void*)at, &mbi, sizeof mbi) == sizeof mbi; at = (uintptr_t)mbi.BaseAddress + mbi.RegionSize) {
+		used += mbi.State == MEM_FREE ? 0 : mbi.RegionSize;
+	}
+	std::string modules;
+	for (const char* name : {"steam_api.dll", "steamclient.dll", "lsteamclient.dll", "gameoverlayrenderer.dll", "tier0_s.dll", "vstdlib_s.dll"}) {
+		if (HMODULE m = GetModuleHandleA(name)) {
+			auto* nt = (IMAGE_NT_HEADERS*)((uint8_t*)m + ((IMAGE_DOS_HEADER*)m)->e_lfanew);
+			modules += FormatA("%s%s %.1f MB", modules.empty() ? "" : ", ", name, nt->OptionalHeader.SizeOfImage / 1048576.0);
+		}
+	}
+	XLS_LOG_INFO("memory (%s): %.1f MB in use or reserved below 2 GB; Steam modules loaded: %s.", when, used / 1048576.0, modules.empty() ? "none" : modules.c_str());
+}
+
 bool SteamStart()
 {
 	if (g_ready) {
@@ -224,23 +309,34 @@ bool SteamStart()
 
 	const Config& config = Cfg();
 	if (config.appId) {
+		// Started outside Steam (the exe or the game's launcher run directly), SteamAPI_Init still tells Steam the
+		// game is running, and Steam Input takes the controller for it, but only a Steam launch hands the game its
+		// pad back: the controller goes dead. The stock game never talked to Steam, so its pad always worked
+		// (reported 2026-11-21: fine when started from Steam). Steam sets these for what it launches (Proton passes
+		// them through); the relaunch must come before we set SteamAppId ourselves.
+		char existing[32] = {};
+		bool launchedBySteam = GetEnvironmentVariableA("SteamGameId", existing, sizeof(existing)) ||
+			GetEnvironmentVariableA("SteamClientLaunch", existing, sizeof(existing));
+		if (!launchedBySteam) {
+			if (config.restartAppIfNecessary && SteamAPI_RestartAppIfNecessary(config.appId)) {
+				XLS_LOG_INFO("steam: started outside Steam, relaunching through Steam (keeps the controller working).");
+				ExitProcess(0);
+			}
+			XLS_LOG_WARN("steam: started outside Steam: Steam Input may hold the controller; start the game from Steam if the pad doesn't respond.");
+		}
 		// steam_api reads the app id from the launcher, steam_appid.txt or this variable, in that
 		// order of preference. Setting it here covers a title started outside Steam during
 		// development.
-		char existing[16] = {};
 		if (!GetEnvironmentVariableA("SteamAppId", existing, sizeof(existing))) {
 			std::string appId = std::to_string(config.appId);
 			SetEnvironmentVariableA("SteamAppId", appId.c_str());
 			SetEnvironmentVariableA("SteamGameId", appId.c_str());
 		}
-		if (config.restartAppIfNecessary && SteamAPI_RestartAppIfNecessary(config.appId)) {
-			XLS_LOG_INFO("steam: relaunching through Steam.");
-			ExitProcess(0);
-		}
 	}
 
 	SteamErrMsg error = {};
 	ESteamAPIInitResult result = k_ESteamAPIInitResult_OK;
+	LogSteamModules("before SteamAPI_Init");
 	if (!g_ownedByTitle && SteamAPI_GetHSteamPipe() && SteamAPI_GetHSteamUser()) {
 		// The exe already called SteamAPI_Init (a Steam build with DLC checks) so share it.
 		g_ownedByTitle = true;
@@ -264,6 +360,7 @@ bool SteamStart()
 		return false;
 	}
 
+	LogSteamModules("after SteamAPI_Init");
 	SteamClient()->SetWarningMessageHook(&SteamWarningHook);
 	g_bridge = new SteamBridge();
 	g_ready = true;
@@ -371,6 +468,7 @@ void SteamPumpForce()
 	}
 	NetPump();
 	AsyncPump();
+	OverlayWatch();
 	g_pumping = false;
 }
 

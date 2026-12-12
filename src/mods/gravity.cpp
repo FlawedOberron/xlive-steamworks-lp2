@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/packages.h"
 
@@ -73,6 +74,7 @@ uint8_t* Global(uint32_t rva)
 
 void __cdecl AreaFlags(const char* area)
 {
+	MemScope memScope(kMemMapLogic);
 	g_areaFn(area);
 	uint8_t* main = Global(g_build->main);
 	uint8_t* stage = Global(g_build->stage);
@@ -91,6 +93,7 @@ void __cdecl AreaFlags(const char* area)
 	g_entered.assign(g_active ? g_physics.volumes.size() : 0, false);
 	PostSetMap(g_active ? &g_physics : nullptr);
 	WaterSetMap(g_active ? &g_physics : nullptr);
+	SoundsSetMap(g_active ? &g_physics : nullptr);
 	DamageSetMap(g_active ? &g_physics : nullptr);
 	OnewaySetMap(g_active ? &g_physics : nullptr);
 	RespawnSetMap(g_active ? &g_physics : nullptr);

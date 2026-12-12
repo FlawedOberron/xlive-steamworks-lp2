@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "core/transfer.h"
 
 #include "core/log.h"
@@ -133,6 +134,7 @@ struct ServeJob {
 
 DWORD WINAPI ServeJobThread(LPVOID param)
 {
+	MemScope memScope(kMemNetwork);
 	std::unique_ptr<ServeJob> job((ServeJob*)param);
 	Serve* s = job->serve;
 	TransferProvider provider;
@@ -305,6 +307,7 @@ void OnMessage(uint64_t peer, const uint8_t* data, size_t size)
 
 DWORD WINAPI PumpThread(LPVOID)
 {
+	MemScope memScope(kMemNetwork);
 	SteamNetworkingMessage_t* messages[32];
 	for (;;) {
 		int count = SteamReady() && SteamNetworkingMessages() ? SteamNetworkingMessages()->ReceiveMessagesOnChannel(kTransferChannel, messages, 32) : 0;

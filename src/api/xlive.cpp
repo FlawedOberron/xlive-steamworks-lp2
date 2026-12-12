@@ -4,6 +4,7 @@
 #include "api/xsession.h"
 
 #include "core/discord.h"
+#include "core/worker.h"
 #include "core/update.h"
 #include "core/config.h"
 #include "core/content.h"
@@ -73,6 +74,7 @@ HRESULT WINAPI XLiveInitializeEx(XLIVE_INITIALIZE_INFO* pXii, DWORD dwTitleXLive
 	XLS_LOG_INFO("xlive-steamworks %u.%u.%u (linked %s) initialising (title xlive version 0x%08x, flags 0x%08x).", XLS_VERSION_MAJOR, XLS_VERSION_MINOR, XLS_VERSION_PATCH, LinkStampText().c_str(), dwTitleXLiveVersion, pXii ? pXii->dwFlags : 0);
 
 	xls::SteamStart();
+	xls::WorkerStart(); // before the updater, which may swap the helper for the next start
 
 	uint8_t language = xls::Cfg().language ? xls::Cfg().language : xls::SteamLanguageAsXLanguage();
 	xls::spa::Load(language);

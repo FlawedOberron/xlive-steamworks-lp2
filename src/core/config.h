@@ -48,7 +48,7 @@ struct Config {
 
 	// Steam.
 	uint32_t appId = 0;                 // 0 = whatever steam_api resolves (steam_appid.txt or launcher).
-	bool restartAppIfNecessary = false; // SteamAPI_RestartAppIfNecessary(appId) before init.
+	bool restartAppIfNecessary = false; // SteamAPI_RestartAppIfNecessary(appId) before init (default: on for app 45750).
 	bool requireSteam = true;           // false = keep running signed-out when Steam is absent.
 	bool steamShutdownApi = true;       // SteamAPI_Shutdown on XLiveUninitialize when no peer was ever addressed.
 	uint32_t networkAppId = 480;        // lobbies and peers as this app (480 Spacewar, shared with disc copies) through
@@ -125,6 +125,10 @@ struct Config {
 	bool rulesUnlimitedGrenades = false; // create-match rows exist); hosts' rules apply in their lobbies.
 	std::string rulesSecondary;         // "mods": {"rules": {"secondary": "sidearm"}}: spawn with it as the second weapon.
 	std::wstring partsDir;              // <exe dir>\Parts\ ("mods": {"parts_dir": ...}): part packages (.zip).
+	int ambientOcclusion = 0;           // "graphics": {"ambient_occlusion": 0 off, 1 low, 2 high} (Options; DX11).
+	std::string gameLanguage;           // "game": {"language": "en"} (fr de it es pl ru ja): the game's text language (language.cpp).
+	bool bounceLight = false;           // "graphics": {"bounce_light": ...}: with ambient occlusion on.
+	bool helperProcess = true;          // "mods": {"helper_process": ...}: unpack maps and write crash dumps in xlive_relay.exe --worker.
 	std::wstring modCacheDir;           // <exe dir>\ModCache\: unpacked and generated files.
 	std::vector<std::wstring> modsEnabled; // If set, only these overlay mods, in this order (later ones win).
 	std::vector<std::wstring> modsDisabled; // Otherwise every mod in modDir except these, alphabetically.
@@ -139,6 +143,8 @@ const std::wstring& ConfigPath();
 // The Options menu's Network page (mods/netmenu.cpp): sets these in the running configuration and
 // writes them to xlive_steamworks.json ("mods": share_parts / receive_parts, "network":
 // send_rate_kbytes), keeping the file's other text and comments.
+void ConfigSetGraphics(int ambientOcclusion, bool bounceLight);
+void ConfigSetLanguage(const std::string& code);
 void ConfigSetNetwork(bool share, bool receive, int receiveLore, uint32_t sendRateKBytes, bool updateAuto, int lobbyDistanceFilter);
 
 // Run-time overrides from the extension API, consulted before the file.

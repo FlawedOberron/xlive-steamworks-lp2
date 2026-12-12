@@ -1,11 +1,14 @@
 #include <new>
+#include "core/memtag.h"
 #include "mods/packages.h"
 
 #include "core/config.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "core/utils.h"
+#include "core/worker.h"
 #include "mods/package.h"
+#include "mods/unpack.h"
 #include "mods/lp2.h"
 #include "mods/parts.h"
 #include "api/xsession.h"
@@ -174,85 +177,6 @@ std::string CachedHash(const std::wstring& path, const std::wstring& name, std::
 std::string Stamp(const MapPackage& map, int slot)
 {
 	return FormatA("%s hash %s slot %d", kCacheVersion, map.hash.c_str(), slot);
-}
-
-// A zip entry name we unpack: "nativePC/..." without "..", drive letters or empty parts.
-bool SafeEntryName(const std::string& name)
-{
-	if (name.find(':') != std::string::npos || name.find('\\') != std::string::npos) {
-		return false;
-	}
-	size_t start = 0;
-	while (start <= name.size()) {
-		size_t end = name.find('/', start);
-		std::string part = name.substr(start, end == std::string::npos ? std::string::npos : end - start);
-		if (part.empty() || part == "." || part == "..") {
-			return end == std::string::npos && part.empty() && start > 0; // a trailing '/' (folder entry) only
-		}
-		if (end == std::string::npos) {
-			break;
-		}
-		start = end + 1;
-	}
-	return true;
-}
-
-bool Unpack(const Zip& zip, const MapPackage& map, int slot, const std::wstring& dir)
-{
-	int files = 0, refs = 0;
-	for (const ZipEntry& e : zip.Entries()) {
-		if (_stricmp(e.name.c_str(), "thumbnail.rTexture") == 0) {
-			Bytes data;
-			if (!zip.Read(e, &data) || !WriteWholeFile(dir + L"thumbnail.rTexture", data)) {
-				XLS_LOG_WARN("mods: map %ls: cannot unpack thumbnail.rTexture.", map.package.c_str());
-			}
-			continue;
-		}
-		if (_strnicmp(e.name.c_str(), "nativePC/", 9) != 0 || e.name.back() == '/') {
-			continue;
-		}
-		if (!SafeEntryName(e.name)) {
-			XLS_LOG_WARN("mods: map %ls: unsafe file name \"%s\" in the package, not used.", map.package.c_str(), e.name.c_str());
-			return false;
-		}
-		Bytes data;
-		if (!zip.Read(e, &data)) {
-			XLS_LOG_WARN("mods: map %ls: cannot read %s from the package.", map.package.c_str(), e.name.c_str());
-			return false;
-		}
-		std::string rel = RenumberName(e.name, map.number, slot);
-		size_t dot = rel.find_last_of('.');
-		if (dot != std::string::npos && _stricmp(rel.c_str() + dot, ".arc") == 0) {
-			std::vector<ArcEntry> entries;
-			if (!ArcRead(data, &entries)) {
-				XLS_LOG_WARN("mods: map %ls: %s is not a readable archive.", map.package.c_str(), e.name.c_str());
-				return false;
-			}
-			for (ArcEntry& entry : entries) {
-				entry.name = RenumberName(entry.name, map.number, slot);
-				refs += Renumber(entry.data.data(), entry.data.size(), map.number, slot);
-			}
-			Bytes().swap(data); // the packed archive, before the rewritten one is written (address space)
-			std::wstring out = dir + Utf8ToWide(rel.c_str());
-			std::replace(out.begin(), out.end(), L'/', L'\\');
-			if (!ArcWriteFile(out, entries)) {
-				XLS_LOG_WARN("mods: map %ls: cannot write %ls.", map.package.c_str(), out.c_str());
-				return false;
-			}
-			files++;
-			continue;
-		}
-		refs += Renumber(data.data(), data.size(), map.number, slot);
-		std::wstring out = dir + Utf8ToWide(rel.c_str());
-		std::replace(out.begin(), out.end(), L'/', L'\\');
-		if (!WriteWholeFile(out, data)) {
-			XLS_LOG_WARN("mods: map %ls: cannot write %ls.", map.package.c_str(), out.c_str());
-			return false;
-		}
-		files++;
-	}
-	XLS_LOG_INFO("mods: map %ls: unpacked %d files for slot %d (%d map-number references renumbered).", map.package.c_str(), files, slot, refs);
-	return files > 0;
 }
 
 } // ParseScriptGraph is packages.h's (scripts.cpp loads game modes with it)
@@ -436,6 +360,9 @@ bool ReadManifest(const Zip& zip, const std::wstring& label, MapPackage* map)
 	if (map->name.size() > 60) {
 		map->name.resize(60);
 	}
+	map->uid = root["uid"].GetString(std::string());
+	map->version = (int)root["version"].GetInt(0);
+	map->packed = root["packed"].GetInt(0);
 	map->base = (int)root["base"].GetInt(0);
 	map->number = (int)root["number"].GetInt(map->base);
 	map->preload.clear();
@@ -466,6 +393,23 @@ bool ReadManifest(const Zip& zip, const std::wstring& label, MapPackage* map)
 		v.sid = (int)e["sid"].GetInt(-1);
 		if (ok) {
 			map->physics.volumes.push_back(v);
+		}
+	}
+	for (const Json& e : root["sound_emitters"].Elements()) {
+		SoundEmitter v;
+		v.request = e["request"].GetString(std::string());
+		v.no = (int)e["no"].GetInt(0);
+		bool ok = !v.request.empty() && e["pos"].Elements().size() == 3;
+		for (int i = 0; ok && i < 3; i++) {
+			v.pos[i] = (float)e["pos"].Elements()[i].GetNumber(0.0);
+		}
+		v.radius = (float)e["radius"].GetNumber(0.0);
+		v.loop = e["loop"].GetBool(false);
+		v.interval = (float)e["interval"].GetNumber(5.0);
+		v.jitter = (float)e["jitter"].GetNumber(0.0);
+		v.sid = (int)e["sid"].GetInt(-1);
+		if (ok) {
+			map->physics.sounds.push_back(v);
 		}
 	}
 	for (const Json& e : root["water_volumes"].Elements()) {
@@ -669,14 +613,27 @@ bool Unpacked(const MapPackage& map, int slot)
 	std::string stamp = Stamp(map, slot);
 	Bytes old;
 	if (!(ReadWholeFile(dir + L"stamp.txt", &old) && std::string(old.begin(), old.end()) == stamp)) {
-		Zip zip;
 		bool ok = false;
-		try {
-			ok = zip.Open(map.zip) && Unpack(zip, map, slot, dir);
+		UnpackResult r;
+		// in the helper process when it runs: a big map needs a lot of room for a moment, and the game has 2 GB
+		WorkerUnpack done = WorkerUnpackMap(map.zip, map.number, slot, dir, &r.files, &r.refs, &r.notes);
+		ok = done == WorkerUnpack::kDone;
+		if (done == WorkerUnpack::kUnavailable) {
+			r = UnpackResult();
+			try {
+				ok = UnpackPackage(map.zip, map.number, slot, dir, &r);
+			}
+			catch (const std::bad_alloc&) {
+				// a 32-bit game on Windows has 2 GB: a big map can find no room while another is loaded
+				XLS_LOG_ERROR("mods: map %ls: out of memory unpacking it for slot %d (restarting the game frees it up).", map.package.c_str(), slot);
+			}
 		}
-		catch (const std::bad_alloc&) {
-			// a 32-bit game on Windows has 2 GB: a big map can find no room while another is loaded
-			XLS_LOG_ERROR("mods: map %ls: out of memory unpacking it for slot %d (restarting the game frees it up).", map.package.c_str(), slot);
+		if (!r.notes.empty()) {
+			XLS_LOG_WARN("mods: map %ls: %s.", map.package.c_str(), r.notes.c_str());
+		}
+		if (ok) {
+			XLS_LOG_INFO("mods: map %ls: unpacked %d files for slot %d (%d map-number references renumbered, %s).", map.package.c_str(), r.files,
+			             slot, r.refs, done == WorkerUnpack::kDone ? "by the helper" : "in the game");
 		}
 		if (!ok) {
 			return false;
@@ -892,6 +849,7 @@ struct Download {
 
 DWORD WINAPI DownloadThread(LPVOID param)
 {
+	MemScope memScope(kMemModFiles);
 	std::unique_ptr<Download> d((Download*)param);
 	std::wstring path = Cfg().modCacheDir + L"maps\\remote\\" + Utf8ToWide(d->hash.c_str()) + L".zip";
 	MapPackage map;
@@ -1064,6 +1022,7 @@ void WritePictures()
 
 DWORD WINAPI SyncThread(LPVOID)
 {
+	MemScope memScope(kMemModFiles);
 	for (;;) {
 		Sleep(g_picked >= 0 ? 250 : 1000); // a pick waiting: soon after scrolling stops
 		Reconcile();
@@ -1111,6 +1070,7 @@ const uint64_t kLoopbackHost = 0x01100001fffffff1ull;
 
 DWORD WINAPI LoopbackThread(LPVOID)
 {
+	MemScope memScope(kMemModFiles);
 	std::vector<std::pair<int, std::string>> wanted; // (slot index, hash)
 	{
 		std::lock_guard<std::recursive_mutex> lock(g_mutex);
@@ -1338,6 +1298,7 @@ bool GenerateMenus(const std::wstring& source, const std::wstring& out)
 
 void PackagesLoad()
 {
+	MemScope memScope(kMemModFiles);
 	std::call_once(g_once, Load);
 }
 
@@ -1541,6 +1502,7 @@ bool GenerateBrains(const std::wstring& source, const std::wstring& out)
 
 const std::wstring* PackagesGenerated(const std::wstring& rel, const std::wstring& source)
 {
+	MemScope memScope(kMemModFiles);
 	PackagesLoad();
 	// nativepc\arclp2xml\id_fcore_<lang>_pc.arc (names, the Network entry texts), the create-match Flash's archives (rule rows)
 	static const std::wstring prefix = L"nativepc\\arclp2xml\\id_fcore_";

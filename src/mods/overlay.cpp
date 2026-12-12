@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/parts.h"
 #include "mods/package.h"
@@ -147,6 +148,7 @@ std::vector<std::wstring> ModRoots()
 
 void BuildIndex()
 {
+	MemScope memScope(kMemModFiles);
 	ConfigEnsureLoaded();
 	g_gameDirLower = Lower(ExeDirectory());
 	for (const std::wstring& root : ModRootList()) {
@@ -160,6 +162,7 @@ void BuildIndex()
 // The mod file that replaces path, or nullptr.
 const std::wstring* Redirect(const std::wstring& path)
 {
+	MemScope memScope(kMemModFiles);
 	std::call_once(g_indexOnce, BuildIndex);
 	if (Cfg().modTraceOpens > 0 && InterlockedIncrement(&g_traced) <= Cfg().modTraceOpens) {
 		XLS_LOG_INFO("mods: open %s", WideToUtf8(path.c_str()).c_str());
@@ -217,6 +220,20 @@ std::wstring Widen(LPCSTR path)
 	return out;
 }
 
+bool IsArc(const std::wstring& path)
+{
+	return path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".arc") == 0;
+}
+
+// the game's archive opens, for the memory log's "files loaded" (crashlog.cpp)
+HANDLE CountArc(HANDLE h, const std::wstring& path)
+{
+	if (h != INVALID_HANDLE_VALUE && IsArc(path)) {
+		MemoryArcOpened(path.c_str());
+	}
+	return h;
+}
+
 bool ReadOnlyOpen(DWORD access, DWORD disposition)
 {
 	return !(access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) && disposition == OPEN_EXISTING;
@@ -225,9 +242,11 @@ bool ReadOnlyOpen(DWORD access, DWORD disposition)
 HANDLE WINAPI HookCreateFileA(LPCSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security, DWORD disposition, DWORD flags, HANDLE templateFile)
 {
 	if (path && ReadOnlyOpen(access, disposition)) {
-		if (const std::wstring* mod = Redirect(Widen(path))) {
-			return g_createFileW(mod->c_str(), access, share, security, disposition, flags, templateFile);
+		std::wstring wide = Widen(path);
+		if (const std::wstring* mod = Redirect(wide)) {
+			return CountArc(g_createFileW(mod->c_str(), access, share, security, disposition, flags, templateFile), *mod);
 		}
+		return CountArc(g_createFileA(path, access, share, security, disposition, flags, templateFile), wide);
 	}
 	return g_createFileA(path, access, share, security, disposition, flags, templateFile);
 }
@@ -236,8 +255,9 @@ HANDLE WINAPI HookCreateFileW(LPCWSTR path, DWORD access, DWORD share, LPSECURIT
 {
 	if (path && ReadOnlyOpen(access, disposition)) {
 		if (const std::wstring* mod = Redirect(path)) {
-			return g_createFileW(mod->c_str(), access, share, security, disposition, flags, templateFile);
+			return CountArc(g_createFileW(mod->c_str(), access, share, security, disposition, flags, templateFile), *mod);
 		}
+		return CountArc(g_createFileW(path, access, share, security, disposition, flags, templateFile), path);
 	}
 	return g_createFileW(path, access, share, security, disposition, flags, templateFile);
 }

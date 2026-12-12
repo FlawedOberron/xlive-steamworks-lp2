@@ -22,6 +22,7 @@ const char* BuildName(int build);
 // (" 1.000" / " 1.100" in .rdata). Hooks use their table's row for it.
 int GameBuild();
 void CrashLogInstall(); // logs faults (module + offset, registers, call trail) to the xlive log
+void MemoryArcOpened(const wchar_t* path); // the game opened this .arc: its contents count toward "files loaded"
 void MemoryLogNow(const char* why); // address space free / largest block / limit to the log
 void* CountedMalloc(size_t size);     // malloc / free counted as this DLL's own memory (the memory log's "own allocations")
 void CountedFree(void* p);
@@ -94,6 +95,10 @@ void MapPicsUpdate(int k, const std::vector<uint8_t>& rtexture);
 // The create-match Flash (id221) given pictures for the mod slots' frames (thumbflash.cpp): 1 patched, 0 already, -1 not the stock layout.
 int ThumbsPatchMenuFlash(std::vector<uint8_t>* gfx);
 void WaterSetMap(const MapPhysics* physics);
+// Map packages' sound emitters (sounds.cpp): SoundsSetMap at area load (null: not ours), SoundsFrame every frame (HudUpdate).
+void SoundsInstall(unsigned char* base);
+void SoundsSetMap(const MapPhysics* physics);
+void SoundsFrame();
 // Map packages' damage volumes (damage.cpp): the game's slip damage with our values; DamageSetMap at area load (null:
 // not ours), DamageCharacter from the per-character update (gravity.cpp).
 void DamageInstall(unsigned char* base);
@@ -128,6 +133,17 @@ bool ForceThrowing();
 // its name, then "setting = value" lines). The host (offline: this PC) runs it; players get its holds and texts.
 enum ModeEventKind { kEvMatchStart, kEvRoundStart, kEvRoundEnd, kEvDeath, kEvKill, kEvSpawn };
 void ModeLoad();                     // a new match: (re)reads mode.txt
+// The installed mode packages (GameModes\*.zip manifests: name, description, base), sorted by name; this PC's pick
+// (mode.txt's first line, "" none) and picking one (the create-match menu's Custom Modes; "" = the stock rules);
+// ModeSetLobby: the lobby owner's pick (rules member data), which a lobby member's ModeLoad runs.
+struct ModeInfo {
+	std::string file, name, description;
+	bool team = true;
+};
+std::vector<ModeInfo> ModesList();
+std::string ModePicked();
+void ModePick(const std::string& name);
+void ModeSetLobby(const std::string& name);
 void ModeEvent(int kind, int a = -1, int b = -1); // any thread: queued for ModeFrame
 void ModeFrame();                    // the game thread, every frame (HudUpdate)
 bool ModeActive();
@@ -153,6 +169,12 @@ bool StockNavZones(int map, struct NavZones* out); // a stock online map's bot z
 bool StockAreaHas(int map);
 bool StockAreaGenerate(int map, const std::wstring& source, const std::wstring& out);
 float RulesGrappleRange(); // the match's anchor reach, cm (0: grappling off)
+
+// The game's text language: game.language in the json, handed to the game through its registry value
+// before it starts (language.cpp). LanguageName / LanguageStep: the Mod Settings row (from the next start).
+void LanguageStartup();
+const char* LanguageName();
+void LanguageStep(int step);
 
 // Game versions that may play together (sessions.compatible_versions; versions.cpp).
 void VersionsInstall(unsigned char* base);

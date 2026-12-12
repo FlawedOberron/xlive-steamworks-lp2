@@ -7,6 +7,7 @@
 // CSteamID-returning methods go through the flat API.
 #include "core/redact.h"
 #include "core/relay_proto.h"
+#include "worker.h"
 
 #include <windows.h>
 
@@ -23,6 +24,9 @@
 #include <vector>
 
 using namespace xls::relay;
+
+// the release this helper belongs to: the updater looks for it in the file
+extern "C" __attribute__((used)) const char kXlsHelperTag[] = "xls-helper-tag:" XLS_RELEASE_TAG;
 
 namespace {
 
@@ -387,6 +391,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
 	int argc = 0;
 	LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (argc == 3 && wcscmp(argv[1], L"--worker") == 0) {
+		return WorkerMain((unsigned)wcstoul(argv[2], nullptr, 10));
+	}
 	if (argc < 4) {
 		return 2;
 	}

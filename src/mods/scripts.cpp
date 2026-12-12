@@ -1,3 +1,4 @@
+#include "core/memtag.h"
 #include "mods/lp2.h"
 #include "mods/package.h"
 #include "mods/packages.h"
@@ -1466,6 +1467,7 @@ void OnMessage(const uint8_t* p, size_t size, uint32_t key, int volumes, double 
 
 DWORD WINAPI SyncThread(LPVOID)
 {
+	MemScope memScope(kMemNetwork);
 	double lastSent = 0.0, lastVitals = 0.0;
 	for (;; Sleep(50)) {
 		double now = Now();
@@ -1675,16 +1677,150 @@ bool ModeFromPackage(const std::string& dir, const std::string& name, std::strin
 	return false;
 }
 
-void ModeLoad()
+namespace {
+
+std::string GameDir()
 {
-	// mode.txt in the game folder: the mode's name (Modes\<name>.lp2mode), then "setting = value" lines
 	char path[MAX_PATH] = {};
 	GetModuleFileNameA(nullptr, path, MAX_PATH);
 	char* slash = strrchr(path, '\\');
-	std::string dir(path, slash ? slash + 1 : path);
+	return std::string(path, slash ? slash + 1 : path);
+}
+
+// mode.txt: the first line names the mode (no "="), the rest "setting = value" lines (kept when the pick changes)
+void ReadModeTxt(const std::string& dir, std::string* name, std::vector<std::string>* rest)
+{
+	if (FILE* f = fopen((dir + "mode.txt").c_str(), "r")) {
+		char line[256];
+		while (fgets(line, sizeof line, f)) {
+			std::string t(line);
+			while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) {
+				t.pop_back();
+			}
+			if (name->empty() && !t.empty() && t.find('=') == std::string::npos) {
+				*name = t;
+			}
+			else if (!t.empty() && rest) {
+				rest->push_back(t);
+			}
+		}
+		fclose(f);
+	}
+}
+
+std::mutex g_lobbyModeLock;
+std::string g_lobbyMode;      // the lobby owner's pick (rules member data "gm"), what a member's matches run
+
+}
+
+std::vector<ModeInfo> ModesList()
+{
+	std::vector<ModeInfo> out;
+	std::string dir = GameDir();   // ANSI, as GetModuleFileNameA gives it
+	std::wstring wdir(dir.size() + 1, L'\0');
+	wdir.resize(MultiByteToWideChar(CP_ACP, 0, dir.c_str(), (int)dir.size(), &wdir[0], (int)wdir.size()));
+	wdir += L"GameModes\\";
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((wdir + L"*.zip").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE) {
+		return out;
+	}
+	do {
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			continue;
+		}
+		Zip zip;
+		Bytes data;
+		const ZipEntry* m = zip.Open(wdir + fd.cFileName) ? zip.Find("mode.json") : nullptr;
+		Json manifest;
+		if (!m || !zip.Read(*m, &data) || !Json::Parse(std::string(data.begin(), data.end()), manifest, nullptr)) {
+			continue;
+		}
+		ModeInfo mi;
+		std::wstring file(fd.cFileName);
+		mi.file = WideToUtf8(file.substr(0, file.size() - 4).c_str());
+		mi.name = manifest["name"].GetString(mi.file);
+		mi.description = manifest["description"].GetString(std::string());
+		mi.team = manifest["base"].GetString("team") != "ffa";
+		for (char& c : mi.name) {   // the rules text carries it: no separators
+			if (c == ';' || c == '=' || c == '\n' || c == '\r') {
+				c = ' ';
+			}
+		}
+		out.push_back(mi);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+	std::sort(out.begin(), out.end(), [](const ModeInfo& a, const ModeInfo& b) { return _stricmp(a.name.c_str(), b.name.c_str()) < 0; });
+	return out;
+}
+
+std::mutex g_pickedLock;
+std::string g_picked;
+bool g_pickedRead = false;
+
+std::string ModePicked()
+{
+	// read once (the rules text asks every second), then kept by ModePick; a new match's ModeLoad reads the file itself
+	std::lock_guard<std::mutex> lock(g_pickedLock);
+	if (!g_pickedRead) {
+		g_pickedRead = true;
+		ReadModeTxt(GameDir(), &g_picked, nullptr);
+	}
+	return g_picked;
+}
+
+void ModePick(const std::string& name)
+{
+	std::string dir = GameDir(), old;
+	std::vector<std::string> rest;
+	ReadModeTxt(dir, &old, &rest);
+	{
+		std::lock_guard<std::mutex> lock(g_pickedLock);
+		g_picked = name;
+		g_pickedRead = true;
+	}
+	if (old == name) {
+		return;
+	}
+	if (name.empty() && rest.empty()) {
+		DeleteFileA((dir + "mode.txt").c_str());
+	}
+	else if (FILE* f = fopen((dir + "mode.txt").c_str(), "w")) {
+		if (!name.empty()) {
+			fprintf(f, "%s\n", name.c_str());
+		}
+		for (const std::string& l : rest) {
+			fprintf(f, "%s\n", l.c_str());
+		}
+		fclose(f);
+	}
+	XLS_LOG_INFO("mods: mode: picked %s%s%s (mode.txt).", name.empty() ? "none" : "\"", name.c_str(), name.empty() ? ", the stock rules" : "\"");
+}
+
+void ModeSetLobby(const std::string& name)
+{
+	std::lock_guard<std::mutex> lock(g_lobbyModeLock);
+	if (name != g_lobbyMode) {
+		g_lobbyMode = name;
+		if (g_follow) {
+			XLS_LOG_INFO("mods: mode: the lobby's mode is %s.", name.empty() ? "none" : name.c_str());
+		}
+	}
+}
+
+void ModeLoad()
+{
+	// The host (offline: this PC) runs its own pick: mode.txt in the game folder (the create-match menu's Custom Modes
+	// write it): the mode's name, then "setting = value" lines. A lobby member runs the owner's pick (its "gm" rule),
+	// with no overrides: the host sends what the mode does, but the mode's state (lives, scores, rounds) is read here too.
+	std::string dir = GameDir();
 	std::string name;
 	std::vector<std::pair<std::string, float>> overrides;
-	if (FILE* f = fopen((dir + "mode.txt").c_str(), "r")) {
+	if (g_follow) {
+		std::lock_guard<std::mutex> lock(g_lobbyModeLock);
+		name = g_lobbyMode;
+	}
+	else if (FILE* f = fopen((dir + "mode.txt").c_str(), "r")) {
 		char line[256];
 		while (fgets(line, sizeof line, f)) {
 			std::string t(line);
@@ -1727,13 +1863,18 @@ void ModeLoad()
 	}
 	if (name.empty()) {
 		if (!g_modeName.empty()) {
-			XLS_LOG_INFO("mods: mode: none (no mode.txt): the lobby's game type as it is.");
+			XLS_LOG_INFO("mods: mode: none: the lobby's game type as it is.");
 		}
 		g_modeName.clear();
 		return;
 	}
 	std::string file, text;
-	if (!ModeFromPackage(dir, name, &file, &text)) {
+	if (!ModeFromPackage(dir, name, &file, &text) && g_follow) {
+		XLS_LOG_WARN("mods: mode: the host's mode \"%s\" isn't installed here (GameModes): its rounds and texts still come from the host.", name.c_str());
+		g_modeName.clear();
+		return;
+	}
+	if (file.empty()) {
 		file = dir + "Modes\\" + name + ".lp2mode";
 		if (FILE* f = fopen(file.c_str(), "rb")) {
 			char buf[65536];

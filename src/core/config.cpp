@@ -5,6 +5,7 @@
 #include "core/utils.h"
 
 #include <ctype.h>
+#include <array>
 #include <stdio.h>
 
 #include <mutex>
@@ -335,7 +336,8 @@ bool ConfigLoad()
 
 			const Json& steam = root["steam"];
 			config.appId = steam["app_id"].GetUint32(0);
-			config.restartAppIfNecessary = steam["restart_app_if_necessary"].GetBool(false);
+			// on by default for the Steam copy (app 45750): see SteamInit, started outside Steam it loses the controller
+			config.restartAppIfNecessary = steam["restart_app_if_necessary"].GetBool(config.appId == 45750);
 			config.requireSteam = steam["required"].GetBool(true);
 			config.steamShutdownApi = steam["shutdown_api"].GetBool(true);
 			config.networkAppId = steam["network_app_id"].GetUint32(480);
@@ -433,6 +435,11 @@ bool ConfigLoad()
 			config.rulesUnlimitedGrenades = root["mods"]["rules"]["unlimited_grenades"].GetBool(false);
 			config.rulesSecondary = root["mods"]["rules"]["secondary"].GetString(std::string());
 			config.modCacheDir = PathSetting(root["mods"]["cache_dir"], config.modCacheDir);
+			config.ambientOcclusion = (int)root["graphics"]["ambient_occlusion"].GetUint32(0);
+			config.ambientOcclusion = config.ambientOcclusion > 2 ? 2 : config.ambientOcclusion;
+			config.bounceLight = root["graphics"]["bounce_light"].GetBool(false);
+			config.gameLanguage = root["game"]["language"].GetString(std::string());
+			config.helperProcess = root["mods"]["helper_process"].GetBool(config.helperProcess);
 			for (const Json& name : root["mods"]["disabled"].Elements()) {
 				if (name.IsString() && !name.GetString(std::string()).empty()) {
 					config.modsDisabled.push_back(Utf8ToWide(name.GetString(std::string()).c_str()));
@@ -530,6 +537,50 @@ const std::string* StatNameFor(uint32_t viewId, uint16_t columnId)
 		return &it->second;
 	}
 	return nullptr;
+}
+
+// Rewrites settings in the json's text (section, name, value): its layout and everything else stay.
+static bool SaveSettings(const std::vector<std::array<std::string, 3>>& settings, const char* what)
+{
+	std::vector<uint8_t> bytes;
+	std::string text = "{\n}\n";
+	if (ReadFileBytes(g_configPath, bytes)) {
+		text.assign(bytes.begin(), bytes.end());
+	}
+	for (const auto& v : settings) {
+		if (!SetSetting(&text, v[0].c_str(), v[1].c_str(), v[2])) {
+			XLS_LOG_WARN("config: couldn't place the %s settings in %ls; not saved.", what, g_configPath.c_str());
+			return false;
+		}
+	}
+	Json check;
+	std::string error;
+	if (!Json::Parse(text, check, &error)) {
+		XLS_LOG_WARN("config: the %s settings edit broke %ls (%s); not saved.", what, g_configPath.c_str(), error.c_str());
+		return false;
+	}
+	if (!WriteFileBytes(g_configPath, text.data(), text.size())) {
+		XLS_LOG_WARN("config: couldn't write %ls.", g_configPath.c_str());
+		return false;
+	}
+	return true;
+}
+
+void ConfigSetGraphics(int ambientOcclusion, bool bounceLight)
+{
+	g_config.ambientOcclusion = ambientOcclusion;
+	g_config.bounceLight = bounceLight;
+	if (SaveSettings({{"graphics", "ambient_occlusion", std::to_string(ambientOcclusion)}, {"graphics", "bounce_light", bounceLight ? "true" : "false"}}, "graphics")) {
+		XLS_LOG_INFO("config: graphics settings saved (ambient occlusion %d, bounce light %d).", ambientOcclusion, bounceLight);
+	}
+}
+
+void ConfigSetLanguage(const std::string& code)
+{
+	g_config.gameLanguage = code;
+	if (SaveSettings({{"game", "language", "\"" + code + "\""}}, "language")) {
+		XLS_LOG_INFO("config: language saved (%s).", code.c_str());
+	}
 }
 
 void ConfigSetNetwork(bool share, bool receive, int receiveLore, uint32_t sendRateKBytes, bool updateAuto, int lobbyDistanceFilter)

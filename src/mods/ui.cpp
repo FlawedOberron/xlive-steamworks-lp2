@@ -7,7 +7,9 @@
 // vtable is shared by every object of it). Fallback, if that isn't caught within 5 s of the window: a throwaway device
 // on a hidden window. mappics.cpp patches the same DX9 Present slot when it first writes
 // a picture; whichever comes second calls the other.
+#include "core/memtag.h"
 #include "mods/lp2.h"
+#include "mods/ssgi.h"
 
 #include "core/config.h"
 #include "core/log.h"
@@ -231,7 +233,7 @@ bool Context(float height)
 	}
 	g_context = true;
 	IMGUI_CHECKVERSION();
-	ImGui::SetAllocatorFunctions([](size_t size, void*) { return CountedMalloc(size); }, [](void* p, void*) { CountedFree(p); });
+	ImGui::SetAllocatorFunctions([](size_t size, void*) { MemScope scope(kMemOverlay); return CountedMalloc(size); }, [](void* p, void*) { CountedFree(p); });
 	ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
@@ -250,6 +252,7 @@ std::atomic<uint32_t> g_presents{0}, g_frames{0}; // the game's presents seen; o
 // One frame of every layer, between the backend's NewFrame and ImGui::Render.
 void Frame()
 {
+	MemScope memScope(kMemOverlay);
 	g_frames++;
 	ImGuiIO& io = ImGui::GetIO();
 	io.DisplaySize = ImVec2(g_width, g_height);
@@ -414,6 +417,7 @@ HRESULT STDMETHODCALLTYPE Present11(IDXGISwapChain* sc, UINT sync, UINT flags)
 	if (!(flags & DXGI_PRESENT_TEST)) {
 		FrameWatch();
 		g_presents++;
+		SsgiPresent(sc);
 	}
 	if (!g_failed && Anything() && !(flags & DXGI_PRESENT_TEST)) {
 		if (!g_dev11) {
@@ -480,6 +484,7 @@ HRESULT STDMETHODCALLTYPE Present11(IDXGISwapChain* sc, UINT sync, UINT flags)
 
 HRESULT STDMETHODCALLTYPE Resize11(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT format, UINT flags)
 {
+	SsgiReset();
 	ReleaseTarget11(); // the back buffers can't change while a view holds one
 	return g_resize11(sc, count, w, h, format, flags);
 }
@@ -674,6 +679,7 @@ BOOL CALLBACK FindGameWindow(HWND wnd, LPARAM found)
 
 DWORD WINAPI HookThread(void* param)
 {
+	MemScope memScope(kMemOverlay);
 	bool dx11 = param != nullptr;
 	HWND game = nullptr;
 	for (int i = 0; i < 1200 && !game; i++) { // the game's window: its device comes with it

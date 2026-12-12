@@ -179,12 +179,15 @@ add_custom_command(TARGET xlive POST_BUILD
 endif()
 
 # The network relay (relay/main.cpp): lobbies and peers as another Steam app (config steam.network_app_id).
-add_executable(xlive_relay WIN32 relay/main.cpp)
+# The helper exe: the network relay (Steam as another app), and --worker (map unpacking, crash dumps; no Steam).
+add_executable(xlive_relay WIN32 relay/main.cpp relay/worker.cpp src/mods/unpack.cpp src/mods/package.cpp src/core/utils.cpp src/third-party/puff.c)
+target_compile_definitions(xlive_relay PRIVATE UNICODE _UNICODE NOMINMAX "XLS_RELEASE_TAG=\"${XLS_RELEASE_TAG}\"")
+set_target_properties(xlive_relay PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(xlive_relay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(xlive_relay PRIVATE steam_api)
+target_link_libraries(xlive_relay PRIVATE steam_api shlwapi shell32)
 set_target_properties(xlive_relay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:xlive>")
 if(NOT MSVC)
-    target_link_options(xlive_relay PRIVATE -static -static-libgcc -static-libstdc++ -s)
+    target_link_options(xlive_relay PRIVATE -static -static-libgcc -static-libstdc++ -Wl,--large-address-aware -s)
 endif()
 
 # Vendored code keeps its own style, its narrowing warnings are not ours to fix.

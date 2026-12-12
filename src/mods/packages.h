@@ -51,6 +51,17 @@ struct PostVolume {
 	int sid = -1;         // script volume number, -1 = always on
 };
 
+// A sound emitter (sounds.cpp): a stock sound request entry played at a point.
+struct SoundEmitter {
+	std::string request;  // "Sound\\se\\OM\\OM_86D4\\OM_86D4" (the rSoundRequest's path, packed with the map)
+	int no = 0;           // the request's entry
+	float pos[3] = {};    // cm, game axes
+	float radius = 0.0f;  // the listener (camera) within it plays it, cm; 0 = anywhere
+	bool loop = false;    // a looping entry: started once in range, stopped out of range
+	float interval = 5.0f, jitter = 0.0f; // one-shots: seconds between plays (+ up to jitter more)
+	int sid = -1;         // script volume number (on / off from scripts), -1 = always on
+};
+
 // map.json gravity and screen settings, applied by gravity.cpp / post.cpp while the map is played.
 struct WaterVolume {
 	float min[3], max[3]; // cm, game axes, before the turn; the water's surface is the top
@@ -313,6 +324,7 @@ struct MapPhysics {
 	std::vector<OnewayVolume> oneway;   // "oneway_volumes": [{"min", "max", "players", "vs", "bullets", "grenades", "akrid"}] (oneway.cpp)
 	std::vector<ForceVolume> force;     // "force_volumes": [{"min", "max", "mode", "force": [x,y,z], flags as oneway's}] (force.cpp)
 	std::vector<SpawnVolume> spawn;     // "spawn_volumes": [{"min", "max", "yaw", "team", "order"}] (respawn.cpp)
+	std::vector<SoundEmitter> sounds;   // "sound_emitters" (sounds.cpp)
 	ScriptGraph script;                 // "script", "script_volumes" (scripts.cpp)
 	NavZones nav;                       // "nav_zones" (bots.cpp)
 };
@@ -326,6 +338,9 @@ struct MapPackage {
 	int slot = 0;         // online map id it plays as now (13 or 14), 0 = not bound
 	std::wstring thumbnail; // unpacked thumbnail.rTexture of its binding (the create-match picture), or empty
 	std::string hash;     // FNV-1a 64 of the zip (16 hex): the package's identity between players
+	std::string uid;      // map.json "uid" (32 hex, fixed for a map project across exports; "" = older package)
+	int version = 0;      // map.json "version": bumped on every export, higher = newer (same uid only)
+	int64_t packed = 0;   // map.json "packed": export time, Unix seconds (0 = unknown)
 	std::wstring zip;     // the zip it was loaded from
 	bool remote = false;  // downloaded from another player (ModCache\maps\remote\), never bound by default
 	std::vector<std::string> preload; // extra autoArc archives ("uVs50", "uWp63") added to the base map's preload list

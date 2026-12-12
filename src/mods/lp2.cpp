@@ -1,5 +1,6 @@
 #include <ctime>
 #include "mods/lp2.h"
+#include "mods/ssgi.h"
 
 #include "core/config.h"
 #include "core/log.h"
@@ -68,6 +69,8 @@ DWORD WINAPI Worker(LPVOID)
 		GravityInstall(base);
 		PostInstall(base);
 		WaterInstall(base);
+		SoundsInstall(base);
+		SsgiInstall(base, GameBuild());
 		DamageInstall(base);
 		OnewayInstall(base);
 		ForceInstall(base);
@@ -178,6 +181,7 @@ void Start()
 {
 	CrashLogInstall();
 	SkipLauncherCheck();
+	LanguageStartup(); // before the game reads its registry value
 	HANDLE thread = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
 	if (thread) {
 		CloseHandle(thread);
