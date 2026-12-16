@@ -25,6 +25,7 @@
 namespace xls::redact {
 
 struct State {
+	State();
 	uint64_t salt = 0;
 	std::string profile; // the Windows user folder (USERPROFILE), compared without case
 	std::vector<std::pair<std::string, std::string>> names; // name -> its tag, longest first
@@ -39,23 +40,25 @@ inline uint64_t Mix(uint64_t x)
 	return x ^ (x >> 31);
 }
 
+// Built in place: State holds a mutex, so it can't be returned from a lambda by value.
+inline State::State()
+{
+	LARGE_INTEGER counter = {};
+	QueryPerformanceCounter(&counter);
+	FILETIME now = {};
+	GetSystemTimeAsFileTime(&now);
+	salt = Mix((uint64_t)counter.QuadPart ^ Mix(((uint64_t)now.dwHighDateTime << 32 | now.dwLowDateTime) ^
+	           ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)(uintptr_t)&counter ^ GetTickCount64()));
+	char path[MAX_PATH] = {};
+	DWORD n = GetEnvironmentVariableA("USERPROFILE", path, sizeof(path));
+	if (n > 3 && n < sizeof(path)) {
+		profile = path;
+	}
+}
+
 inline State& Get()
 {
-	static State s = [] {
-		State st;
-		LARGE_INTEGER counter = {};
-		QueryPerformanceCounter(&counter);
-		FILETIME now = {};
-		GetSystemTimeAsFileTime(&now);
-		st.salt = Mix((uint64_t)counter.QuadPart ^ Mix(((uint64_t)now.dwHighDateTime << 32 | now.dwLowDateTime) ^
-		              ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)(uintptr_t)&counter ^ GetTickCount64()));
-		char profile[MAX_PATH] = {};
-		DWORD n = GetEnvironmentVariableA("USERPROFILE", profile, sizeof(profile));
-		if (n > 3 && n < sizeof(profile)) {
-			st.profile = profile;
-		}
-		return st;
-	}();
+	static State s;
 	return s;
 }
 

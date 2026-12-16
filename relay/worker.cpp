@@ -2,6 +2,7 @@
 // Steam here. It unpacks map packages (mods/unpack.cpp) and writes the game's crash dumps; it ends with the game.
 #include "worker.h"
 
+#include "core/redact.h"
 #include "core/worker_proto.h"
 #include "mods/unpack.h"
 
@@ -32,11 +33,13 @@ void Log(const char* fmt, ...)
 		SYSTEMTIME t;
 		GetLocalTime(&t);
 		fprintf(f, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+		char message[2048];
 		va_list a;
 		va_start(a, fmt);
-		vfprintf(f, fmt, a);
+		vsnprintf(message, sizeof(message), fmt, a);
 		va_end(a);
-		fputc('\n', f);
+		// as the game's log (core/log.cpp): no user folder, ids or addresses, people post it publicly
+		fprintf(f, "%s\n", xls::redact::Scrub(message).c_str());
 		fclose(f);
 	}
 	LeaveCriticalSection(&g_logLock);
