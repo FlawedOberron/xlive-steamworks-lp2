@@ -392,13 +392,13 @@ bool ConfigLoad()
 			for (size_t i = 0; i < versions.Size(); i++) {
 				config.compatibleVersions.push_back(versions.At(i).GetString(std::string()));
 			}
-			config.relayOnly = root["network"]["relay_only"].GetBool(false);
+			config.relayOnly = root["network"]["relay_only"].GetBool(true);
 			config.sendRateKBytes = (uint32_t)root["network"]["send_rate_kbytes"].GetInt(0);
 
 			const Json& presence = root["presence"];
 			config.richPresenceKey = presence["key"].GetString("status");
 			config.richPresenceSteamDisplay = presence["steam_display"].GetBool(true);
-			config.updateAuto = root["update"]["auto"].GetBool(true);
+			config.updateAuto = root["update"]["auto"].GetBool(false);
 			config.discordEnabled = root["discord"]["enabled"].GetBool(true);
 			config.discordAppId = root["discord"]["app_id"].GetString(config.discordAppId);
 

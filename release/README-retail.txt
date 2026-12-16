@@ -10,9 +10,9 @@ INSTALL (retail disc / DVD; needs Steam installed and signed in, you don't need 
 5. Start it from Steam (Steam shows "Spacewar": that's expected). Plays online with Steam copies.
 Have the Steam version instead? Use lp2-recolonised-test.zip.
 
-Updates: from this build on, the game checks for a newer test build when it starts, downloads it and
-says "Update downloaded ... restart the game to install it". Turn off with "update": {"auto": false}
-in xlive_steamworks.json.
+Updates: automatic updates are off by default. Turn them on with "update": {"auto": true} in
+xlive_steamworks.json (or the in-game network settings): the game then checks for a newer test build when
+it starts, downloads it and says "Update downloaded ... restart the game to install it".
 
 Discord: shows "Playing Lost Planet 2 (Recolonised)" automatically while Discord is running.
 Problems: open an issue at https://github.com/FlawedOberron/xlive-steamworks-lp2/issues

@@ -201,6 +201,19 @@ static int HexValue(char c)
 	return -1;
 }
 
+bool IsContentHash(const std::string& hash)
+{
+	if (hash.size() != 16) {
+		return false;
+	}
+	for (char c : hash) {
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool HexDecode(const std::string& hex, void* data, size_t size)
 {
 	if (hex.size() != size * 2) {

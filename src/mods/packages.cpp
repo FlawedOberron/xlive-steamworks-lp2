@@ -1013,7 +1013,12 @@ void Reconcile()
 		}
 		g_failed.erase(want);
 		g_unbound = true;
-		if (want.size() == 16 && g_downloading.insert(want).second) {
+		if (!xls::IsContentHash(want)) {
+			XLS_LOG_WARN("mods: the host's map for slot %d has a malformed hash, ignored.", kSlots[k]);
+			g_failed[want] = GetTickCount();
+			continue;
+		}
+		if (g_downloading.insert(want).second) {
 			XLS_LOG_INFO("mods: the host's map for slot %d (%s) is not here; downloading it from the host.", kSlots[k], want.c_str());
 			HANDLE t = CreateThread(nullptr, 0, DownloadThread, new Download{host, want}, 0, nullptr);
 			if (t) {

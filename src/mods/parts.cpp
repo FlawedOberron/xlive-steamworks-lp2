@@ -2070,6 +2070,10 @@ DWORD WINAPI RemoteSetThread(LPVOID param)
 // Starts getting set `hash` from member (once per hash).
 void EnsureRemote(uint64_t member, const std::string& hash)
 {
+	if (!xls::IsContentHash(hash)) {
+		XLS_LOG_WARN("mods: parts: player %llu published a malformed set hash, ignored.", (unsigned long long)member);
+		return;
+	}
 	{
 		std::lock_guard<std::mutex> lock(g_remoteMutex);
 		// a failed fetch is tried again (another member, or the same one once reachable) after 30 s

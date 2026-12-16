@@ -29,6 +29,9 @@ FILETIME NowFileTime();
 
 std::string HexEncode(const void* data, size_t size);
 bool HexDecode(const std::string& hex, void* data, size_t size);
+// A map / part content hash as other players send it: exactly 16 lowercase hex digits (the "%016llx" of an
+// Fnv1a64). Anything else is refused before it becomes part of a file path.
+bool IsContentHash(const std::string& hash);
 
 uint32_t Fnv1a32(const void* data, size_t size);
 uint64_t Fnv1a64(const void* data, size_t size);
