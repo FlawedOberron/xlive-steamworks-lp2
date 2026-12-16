@@ -270,7 +270,7 @@ bool SteamStart()
 
 	SteamNetworkingUtils()->InitRelayNetworkAccess();
 
-	XLS_LOG_INFO("steam: initialised app %u as %s (%llu).", SteamUtils()->GetAppID(), SteamFriends()->GetPersonaName(), xls::SteamUserId(SteamUser()).ConvertToUint64());
+	XLS_LOG_INFO("steam: initialised app %u as %llu.", SteamUtils()->GetAppID(), xls::SteamUserId(SteamUser()).ConvertToUint64());
 	if (config.networkAppId && config.networkAppId != SteamUtils()->GetAppID()) {
 		relay::Start(config.networkAppId);
 	}

@@ -3,6 +3,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "core/redact.h"
 #include "core/relay.h"
 #include "core/utils.h"
 
@@ -157,6 +158,8 @@ static void ImportNewest(const std::wstring& root, const std::wstring& mine, con
 	if (newest.empty()) {
 		return;
 	}
+	redact::AddName(WideToUtf8(newest.c_str())); // an old GFWL gamertag
+	redact::AddName(gamertag);
 	CreateDirectoryW(mine.c_str(), nullptr);
 	if (CopyFileW((root + newest + L"\\" + kSave).c_str(), (mine + L"\\" + kSave).c_str(), TRUE)) {
 		XLS_LOG_INFO("mods: saves: imported the save of %s into %s (the original is kept).", WideToUtf8(newest.c_str()).c_str(), gamertag.c_str());

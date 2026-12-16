@@ -1,5 +1,7 @@
 #include "core/log.h"
 
+#include "core/redact.h"
+
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -82,18 +84,20 @@ void LogWrite(LogLevel level, const char* format, ...)
 	if (written < 0) {
 		return;
 	}
+	// no player ids, names, addresses or the Windows user name in the log: people post it publicly (core/redact.h)
+	std::string clean = redact::Scrub(message);
 
 	SYSTEMTIME now;
 	GetLocalTime(&now);
 
 	std::lock_guard<std::mutex> lock(g_mutex);
 	if (g_file) {
-		fprintf(g_file, "%02u:%02u:%02u.%03u [%s] [%05lu] %s\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, LevelTag(level), GetCurrentThreadId(), message);
+		fprintf(g_file, "%02u:%02u:%02u.%03u [%s] [%05lu] %s\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, LevelTag(level), GetCurrentThreadId(), clean.c_str());
 		fflush(g_file);
 	}
 	if (g_toDebugger) {
 		char line[4200];
-		snprintf(line, sizeof(line), "xlive-steamworks [%s] %s\n", LevelTag(level), message);
+		snprintf(line, sizeof(line), "xlive-steamworks [%s] %s\n", LevelTag(level), clean.c_str());
 		OutputDebugStringA(line);
 	}
 }

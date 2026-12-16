@@ -5,6 +5,7 @@
 // It exits when the game closes its pipe. Callbacks: SteamAPI_RunCallbacks with MSVC-layout callback objects (as
 // core/steam.cpp; Steam's manual dispatch delivered nothing under Proton); call results are polled. The
 // CSteamID-returning methods go through the flat API.
+#include "core/redact.h"
 #include "core/relay_proto.h"
 
 #include <windows.h>
@@ -45,11 +46,13 @@ void Log(const char* fmt, ...)
 	SYSTEMTIME t;
 	GetLocalTime(&t);
 	fprintf(g_log, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+	char message[2048];
 	va_list a;
 	va_start(a, fmt);
-	vfprintf(g_log, fmt, a);
+	vsnprintf(message, sizeof(message), fmt, a);
 	va_end(a);
-	fputc('\n', g_log);
+	// as the game's log (core/log.cpp): no player ids or addresses, people post it publicly
+	fprintf(g_log, "%s\n", xls::redact::Scrub(message).c_str());
 	fflush(g_log);
 }
 

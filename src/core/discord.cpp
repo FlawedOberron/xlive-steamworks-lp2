@@ -361,7 +361,7 @@ void HandleFrame(Connection& c, uint32_t op, const std::string& text, bool* read
 	std::string cmd = root["cmd"].GetString(std::string()), evt = root["evt"].GetString(std::string());
 	if (cmd == "DISPATCH" && evt == "READY") {
 		*ready = true;
-		XLS_LOG_INFO("discord: ready (user %s).", root["data"]["user"]["username"].GetString("?").c_str());
+		XLS_LOG_INFO("discord: ready.");
 		c.Send(kFrame, "{\"cmd\":\"SUBSCRIBE\",\"evt\":\"ACTIVITY_JOIN\",\"nonce\":" + Nonce() + "}");
 	}
 	else if (cmd == "DISPATCH" && evt == "ACTIVITY_JOIN") {

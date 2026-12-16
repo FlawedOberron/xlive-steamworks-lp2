@@ -2,6 +2,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "core/redact.h"
 #include "core/spa.h"
 #include "core/utils.h"
 
@@ -271,7 +272,9 @@ void UsersInit()
 		LocalUser& user = g_users[0];
 		user.state = eXUserSigninState_SignedInToLive;
 		user.xuid = XuidFromSteamId(SteamLocalId());
+		redact::AddName(SteamFriends()->GetPersonaName());
 		std::string tag = GamertagFromPersona(SteamFriends()->GetPersonaName(), Cfg().asciiGamertags);
+		redact::AddName(tag);
 		CopyStringA(user.name, sizeof(user.name), tag.c_str());
 		g_gamertags[user.xuid] = tag;
 		SetSystemProperties(user);
@@ -369,7 +372,9 @@ std::string GamertagForXuid(XUID xuid)
 	if (SteamReady() && SteamFriends()) {
 		// RequestUserInformation returns false when the name is already cached.
 		if (!SteamFriends()->RequestUserInformation(steamId, true)) {
+			redact::AddName(SteamFriends()->GetFriendPersonaName(steamId));
 			std::string tag = GamertagFromPersona(SteamFriends()->GetFriendPersonaName(steamId), Cfg().asciiGamertags);
+			redact::AddName(tag);
 			g_gamertags[xuid] = tag;
 			return tag;
 		}
