@@ -15,6 +15,9 @@ README, with how every GFWL call maps to Steam, is kept in
 Also thanks to [rlabrecque's Steamworks SDK mirror](https://github.com/rlabrecque/SteamworksSDK),
 which the build fetches.
 
+[Monocypher](https://monocypher.org) (CC0 / BSD-2-Clause) checks the signature on every update before it is
+installed.
+
 ## Download
 
 From the [latest release](https://github.com/FlawedOberron/xlive-steamworks-lp2/releases/latest) (also in the

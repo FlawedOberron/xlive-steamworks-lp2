@@ -4,6 +4,7 @@
 #include "core/config.h"
 #include "core/json.h"
 #include "core/log.h"
+#include "core/updatesig.h"
 #include "core/utils.h"
 #include "mods/package.h"
 #include "xlive/xfuncs.h"
@@ -127,36 +128,96 @@ bool Newer(const std::string& latest, const std::string& ours)
 	return latest > ours;
 }
 
-// A file next to xlive.dll from the release zip (the relay helper): written beside it, then swapped in; a running copy
-// is renamed aside first (Windows allows renaming a running exe) and removed at the next start.
-void InstallBeside(const std::wstring& self, mods::Zip& zip, const char* name)
+// The verified files of a release put in place together. Each is written beside its target as .new first; then every
+// target is moved aside to .old and its .new moved in (Windows allows renaming a loaded DLL or a running exe, not
+// overwriting it). If any step fails, everything done so far is put back: a failed update never leaves a new
+// xlive.dll beside an old xlive_relay.exe or the other way round. The .old files go at the next start.
+bool InstallAll(const std::wstring& dir, const std::vector<std::pair<std::string, mods::Bytes>>& files)
 {
-	const mods::ZipEntry* entry = zip.Find(name);
-	mods::Bytes bytes;
-	if (!entry || !zip.Read(*entry, &bytes) || bytes.size() < 0x1000 || bytes[0] != 'M' || bytes[1] != 'Z') {
-		return;
-	}
-	std::wstring target = self.substr(0, self.find_last_of(L'\\') + 1) + Utf8ToWide(name);
-	std::wstring staged = target + L".new", old = target + L".old";
-	DeleteFileW(old.c_str());
-	if (!WriteFileBytes(staged, bytes.data(), bytes.size())) {
-		XLS_LOG_WARN("update: couldn't write %ls.", staged.c_str());
-		return;
-	}
-	bool had = GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES;
-	if (had && !MoveFileExW(target.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-		XLS_LOG_WARN("update: couldn't move %s aside (error %lu).", name, GetLastError());
-		DeleteFileW(staged.c_str());
-		return;
-	}
-	if (!MoveFileExW(staged.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-		XLS_LOG_WARN("update: couldn't put the new %s in place (error %lu).", name, GetLastError());
-		if (had) {
-			MoveFileExW(old.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
+	struct Step {
+		std::wstring target, staged, old;
+		bool had = false, moved = false, placed = false;
+	};
+	std::vector<Step> steps;
+	for (const auto& f : files) {
+		Step s;
+		s.target = dir + Utf8ToWide(f.first.c_str());
+		s.staged = s.target + L".new";
+		s.old = s.target + L".old";
+		DeleteFileW(s.old.c_str());
+		if (!WriteFileBytes(s.staged, f.second.data(), f.second.size())) {
+			XLS_LOG_WARN("update: couldn't write %ls; nothing installed.", s.staged.c_str());
+			DeleteFileW(s.staged.c_str());
+			for (const Step& d : steps) {
+				DeleteFileW(d.staged.c_str());
+			}
+			return false;
 		}
-		return;
+		steps.push_back(s);
 	}
-	XLS_LOG_INFO("update: installed %s (%zu bytes).", name, bytes.size());
+	bool ok = true;
+	for (Step& s : steps) {
+		s.had = GetFileAttributesW(s.target.c_str()) != INVALID_FILE_ATTRIBUTES;
+		if (s.had && !MoveFileExW(s.target.c_str(), s.old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+			XLS_LOG_WARN("update: couldn't move %ls aside (error %lu).", s.target.c_str(), GetLastError());
+			ok = false;
+			break;
+		}
+		s.moved = s.had;
+		if (!MoveFileExW(s.staged.c_str(), s.target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+			XLS_LOG_WARN("update: couldn't put the new %ls in place (error %lu).", s.target.c_str(), GetLastError());
+			ok = false;
+			break;
+		}
+		s.placed = true;
+	}
+	if (ok) {
+		return true;
+	}
+	for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
+		if (it->moved) {
+			MoveFileExW(it->old.c_str(), it->target.c_str(), MOVEFILE_REPLACE_EXISTING); // the old file back over the new
+		}
+		else if (it->placed) {
+			DeleteFileW(it->target.c_str());
+		}
+		DeleteFileW(it->staged.c_str());
+	}
+	XLS_LOG_WARN("update: the update was undone; the installed version is unchanged.");
+	return false;
+}
+
+// A release zip's update.manifest and update.sig checked (core/updatesig.h), then every file it lists read from the
+// zip and checked against the manifest's size and SHA-512. files: name -> verified bytes.
+bool VerifyRelease(const mods::Zip& zip, updatesig::Manifest* manifest, std::vector<std::pair<std::string, mods::Bytes>>* files, std::string* why)
+{
+	const mods::ZipEntry* m = zip.Find("update.manifest");
+	const mods::ZipEntry* s = zip.Find("update.sig");
+	mods::Bytes text, signature;
+	if (!m || !s || !zip.Read(*m, &text) || !zip.Read(*s, &signature)) {
+		*why = "the zip has no update.manifest / update.sig (an unsigned release)";
+		return false;
+	}
+	if (!updatesig::Verify(std::string(text.begin(), text.end()), signature, manifest, why)) {
+		return false;
+	}
+	for (const char* need : {"xlive.dll", "xlive_relay.exe"}) {
+		if (!manifest->Find(need)) {
+			*why = std::string("the manifest doesn't list ") + need;
+			return false;
+		}
+	}
+	files->clear();
+	for (const updatesig::File& f : manifest->files) {
+		const mods::ZipEntry* e = zip.Find(f.name);
+		mods::Bytes bytes;
+		if (!e || !zip.Read(*e, &bytes) || !updatesig::Matches(f, bytes) || bytes.size() < 0x1000 || bytes[0] != 'M' || bytes[1] != 'Z') {
+			*why = f.name + " in the zip isn't the file the signed manifest lists";
+			return false;
+		}
+		files->emplace_back(f.name, std::move(bytes));
+	}
+	return true;
 }
 
 // The tag relay/main.cpp carries, followed by its terminator ("test-2026-11-23" isn't "test-2026-11-23b").
@@ -217,6 +278,10 @@ void Check()
 		XLS_LOG_INFO("update: %s is up to date (latest release %s).", ours.c_str(), latest.c_str());
 		return;
 	}
+	if (!updatesig::HasKey()) {
+		XLS_LOG_INFO("update: %s is available, but this build has no release key to check it with; not downloaded.", latest.c_str());
+		return;
+	}
 	// the Steam zip by name (releases also carry a retail one; both hold the same xlive.dll and relay), else any zip
 	std::string url;
 	for (const Json& asset : root["assets"].Elements()) {
@@ -244,41 +309,48 @@ void Check()
 	std::wstring dir = Cfg().modCacheDir + L"update\\";
 	std::wstring zipPath = dir + Utf8ToWide(latest.c_str()) + L".zip";
 	mods::Zip zip;
-	mods::Bytes dll;
-	const mods::ZipEntry* entry = nullptr;
-	if (!mods::WriteWholeFile(zipPath, zipBytes) || !zip.Open(zipPath) || !(entry = zip.Find("xlive.dll")) || !zip.Read(*entry, &dll)
-	    || dll.size() < 0x1000 || dll[0] != 'M' || dll[1] != 'Z') {
-		XLS_LOG_WARN("update: %s's zip has no usable xlive.dll.", latest.c_str());
+	if (!mods::WriteWholeFile(zipPath, zipBytes) || !zip.Open(zipPath)) {
+		XLS_LOG_WARN("update: %s's zip can't be read.", latest.c_str());
 		return;
 	}
+	// nothing is installed unless the release key signed it: the manifest's signature, then every file against it
+	updatesig::Manifest manifest;
+	std::vector<std::pair<std::string, mods::Bytes>> files;
+	std::string why;
+	bool verified = VerifyRelease(zip, &manifest, &files, &why);
+	if (verified && manifest.tag != latest) {
+		verified = false;
+		why = "it is signed as " + manifest.tag + ", not " + latest;
+	}
+	if (verified && (newer ? !Newer(manifest.tag, ours) : manifest.tag != ours)) {
+		verified = false;
+		why = "its signed version " + manifest.tag + " isn't newer than " + ours;
+	}
+	if (!verified) {
+		XLS_LOG_WARN("update: %s refused, not installed: %s.", latest.c_str(), why.c_str());
+		zip = mods::Zip();
+		DeleteFileW(zipPath.c_str());
+		return;
+	}
+	XLS_LOG_INFO("update: %s is signed by the release key and every file matches.", latest.c_str());
 	if (self.empty()) {
 		XLS_LOG_WARN("update: can't find our own file to replace.");
 		return;
 	}
 	if (!newer) {
-		InstallBeside(self, zip, "xlive_relay.exe");
+		// only the helper, from our own (signed) release
+		files.erase(std::remove_if(files.begin(), files.end(), [](const auto& f) { return f.first != "xlive_relay.exe"; }), files.end());
+	}
+	if (!InstallAll(self.substr(0, self.find_last_of(L'\\') + 1), files)) {
 		return;
 	}
-	// a loaded DLL can be renamed (not overwritten): the new one takes its name, the game loads it next start
-	std::wstring staged = self + L".new", old = self + L".old";
-	DeleteFileW(old.c_str());
-	if (!WriteFileBytes(staged, dll.data(), dll.size())) {
-		XLS_LOG_WARN("update: couldn't write %ls.", staged.c_str());
-		return;
+	for (const auto& f : files) {
+		XLS_LOG_INFO("update: installed %s (%zu bytes).", f.first.c_str(), f.second.size());
 	}
-	if (!MoveFileExW(self.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-		XLS_LOG_WARN("update: couldn't move the running xlive.dll aside (error %lu).", GetLastError());
-		DeleteFileW(staged.c_str());
-		return;
+	if (newer) {
+		XLS_LOG_INFO("update: installed %s; it runs from the next start.", latest.c_str());
+		g_installed = latest;
 	}
-	if (!MoveFileExW(staged.c_str(), self.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-		XLS_LOG_WARN("update: couldn't put the new xlive.dll in place (error %lu); restoring.", GetLastError());
-		MoveFileExW(old.c_str(), self.c_str(), MOVEFILE_REPLACE_EXISTING);
-		return;
-	}
-	InstallBeside(self, zip, "xlive_relay.exe");
-	XLS_LOG_INFO("update: installed %s (%zu bytes); it runs from the next start.", latest.c_str(), dll.size());
-	g_installed = latest;
 }
 
 DWORD WINAPI Worker(LPVOID)

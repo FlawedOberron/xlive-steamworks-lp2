@@ -10,3 +10,6 @@ out/
 __pycache__/
 CMakeUserPresets.json
 dist/
+# signing keys never go in the repository (release/keygen.sh)
+*.pem
+*.key
