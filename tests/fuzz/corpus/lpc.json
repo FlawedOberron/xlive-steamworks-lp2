@@ -1,0 +1,1 @@
+{"id": "seed01", "name": "Seed Part", "faction": "ALL", "version": 1, "parts": {"body": {"file": "body.rModel", "template": "bd2000", "textures": {"NM": "nm.rTexture"}, "material_overrides": {"A": {"*": {"spec_power": 0.5, "spec_colour": [1, 1, 1]}}}}}}
