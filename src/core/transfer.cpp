@@ -2,6 +2,7 @@
 #include "core/transfer.h"
 
 #include "core/log.h"
+#include "core/memberdata.h"
 #include "core/steam.h"
 #include "core/utils.h"
 
@@ -32,6 +33,11 @@ const uint32_t kChunk = 64 * 1024;
 const uint32_t kWindow = 24; // 1.5 MB in flight: inside the 4 MB send buffer net.cpp sets
 const uint64_t kUnavailable = ~0ull;
 const int kMaxServing = 4;
+// What another player's messages may do (everything they send is checked against these before it's used):
+const int kMaxServingPerPeer = 2;        // one player can't take every upload slot
+const int kMaxRequestsPerMinute = 30;    // per player; more are dropped unanswered
+const size_t kMaxKind = 16;              // "map", "part": registered kinds only
+const size_t kMaxMessage = 8 + 4 + kChunk; // the largest valid message (a data chunk)
 
 enum : uint8_t { kRequest = 1, kHeader = 2, kData = 3, kAck = 4, kCancel = 5 };
 
@@ -124,6 +130,7 @@ struct Serve {
 	uint32_t acked = 0;
 	bool cancelled = false;
 	DWORD lastAck;
+	uint32_t sent = 0; // chunks sent so far: an ack may not claim more
 };
 std::map<std::pair<uint64_t, uint32_t>, Serve*> g_serves;
 
@@ -182,6 +189,10 @@ DWORD WINAPI ServeJobThread(LPVOID param)
 				break;
 			}
 			ok = Send(s->peer, std::vector<uint8_t>(buffer.begin(), buffer.begin() + sizeof(h) + 4 + length));
+			if (ok) {
+				std::lock_guard<std::mutex> lock(g_mutex);
+				s->sent = index + 1;
+			}
 		}
 		if (ok) {
 			XLS_LOG_INFO("transfer: sent %s %s to %llu in %lu ms.", job->kind.c_str(), job->hash.c_str(), (unsigned long long)s->peer, GetTickCount() - start);
@@ -196,16 +207,53 @@ DWORD WINAPI ServeJobThread(LPVOID param)
 	return 0;
 }
 
+std::map<uint64_t, std::deque<DWORD>> g_requestTimes; // per player: when their last requests came (rate limit)
+
+bool IsLoopback(uint64_t peer)
+{
+	std::lock_guard<std::mutex> lock(g_loopMutex);
+	return g_loopPeers.count(peer) != 0;
+}
+
+// Only the players we're in a lobby with (and the in-process test peers) may ask us for content or send us any.
+bool PeerAllowed(uint64_t peer)
+{
+	return IsLoopback(peer) || MemberDataSharesLobby(peer);
+}
+
 void OnRequest(uint64_t peer, uint32_t id, const uint8_t* body, size_t size)
 {
-	if (size < 1 || size < 1u + body[0] + 1 || size < 2u + body[0] + body[1 + body[0]]) {
+	// {u8 kind length, kind, u8 hash length, hash}, exactly
+	if (size < 2 || size < 2u + body[0] || size != 2u + body[0] + body[1 + body[0]]) {
 		return;
 	}
 	std::string kind((const char*)body + 1, body[0]);
 	std::string hash((const char*)body + 2 + body[0], body[1 + body[0]]);
+	uint64_t none = kUnavailable;
+	if (kind.empty() || kind.size() > kMaxKind || !IsContentHash(hash)) {
+		XLS_LOG_DEBUG("transfer: malformed request from %llu, ignored.", (unsigned long long)peer);
+		return;
+	}
 	std::lock_guard<std::mutex> lock(g_mutex);
-	if (g_serves.size() >= kMaxServing || g_serves.count({peer, id})) {
-		uint64_t none = kUnavailable;
+	// at most kMaxRequestsPerMinute a minute from one player: the rest are dropped without an answer
+	std::deque<DWORD>& times = g_requestTimes[peer];
+	DWORD now = GetTickCount();
+	while (!times.empty() && now - times.front() > 60000) {
+		times.pop_front();
+	}
+	if (times.size() >= (size_t)kMaxRequestsPerMinute) {
+		return;
+	}
+	times.push_back(now);
+	if (!g_providers.count(kind)) {
+		Send(peer, Message(kHeader, id, &none, sizeof(none)));
+		return;
+	}
+	int fromPeer = 0;
+	for (const auto& kv : g_serves) {
+		fromPeer += kv.first.first == peer;
+	}
+	if (g_serves.size() >= kMaxServing || fromPeer >= kMaxServingPerPeer || g_serves.count({peer, id})) {
 		Send(peer, Message(kHeader, id, &none, sizeof(none)));
 		return;
 	}
@@ -227,14 +275,21 @@ void Fail(Fetch* f, const std::string& why)
 
 void OnMessage(uint64_t peer, const uint8_t* data, size_t size)
 {
-	if (size < sizeof(Head)) {
+	if (size < sizeof(Head) || size > kMaxMessage) {
 		return;
 	}
 	Head h;
 	memcpy(&h, data, sizeof(h));
 	const uint8_t* body = data + sizeof(Head);
 	size_t bodySize = size - sizeof(Head);
+	if (h.type < kRequest || h.type > kCancel) {
+		return;
+	}
 	if (h.type == kRequest) {
+		if (!PeerAllowed(peer)) {
+			XLS_LOG_DEBUG("transfer: request from %llu, who isn't in our lobby, ignored.", (unsigned long long)peer);
+			return;
+		}
 		OnRequest(peer, h.id, body, bodySize);
 		return;
 	}
@@ -242,12 +297,26 @@ void OnMessage(uint64_t peer, const uint8_t* data, size_t size)
 	if (h.type == kAck || (h.type == kCancel && g_serves.count({peer, h.id}))) {
 		auto it = g_serves.find({peer, h.id});
 		if (it != g_serves.end()) {
-			if (h.type == kAck && bodySize >= 4) {
-				memcpy(&it->second->acked, body, 4);
-				it->second->lastAck = GetTickCount();
+			Serve* s = it->second;
+			if (h.type == kAck) {
+				// u32 chunks received: never fewer than before, never more than we sent (a made-up count would open
+				// the send window past what the player has)
+				uint32_t acked;
+				if (bodySize != 4) {
+					return;
+				}
+				memcpy(&acked, body, 4);
+				if (acked < s->acked || acked > s->sent) {
+					s->cancelled = true;
+					XLS_LOG_WARN("transfer: %llu acknowledged %u chunks of %u sent; stopped.", (unsigned long long)peer, acked, s->sent);
+				}
+				else {
+					s->acked = acked;
+					s->lastAck = GetTickCount();
+				}
 			}
 			else {
-				it->second->cancelled = true;
+				s->cancelled = true;
 			}
 			g_changed.notify_all();
 		}
@@ -259,7 +328,7 @@ void OnMessage(uint64_t peer, const uint8_t* data, size_t size)
 	}
 	Fetch* f = it->second;
 	f->lastProgress = GetTickCount();
-	if (h.type == kHeader && bodySize >= 8 && !f->header) {
+	if (h.type == kHeader && bodySize == 8 && !f->header) {
 		memcpy(&f->size, body, 8);
 		f->header = true;
 		if (f->size == kUnavailable) {

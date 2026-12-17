@@ -23,6 +23,11 @@ void MemberDataListen(const std::string& key, MemberDataListener listener);
 void MemberDataLobbyEntered(uint64_t lobby);
 void MemberDataMemberChanged(uint64_t lobby, uint64_t member);
 void MemberDataLobbyLeft(uint64_t lobby);
+void MemberDataMemberLeft(uint64_t lobby, uint64_t member);
+
+// Whether steamId is in one of the lobbies we're in (as last seen from the lobby's join / leave / data updates; no
+// Steam call, so any thread may ask). Content transfers serve only them (core/transfer.cpp).
+bool MemberDataSharesLobby(uint64_t steamId);
 
 // Tests without a second client: deliver value as if member steamId had published it.
 void MemberDataInject(uint64_t steamId, const std::string& key, const std::string& value);

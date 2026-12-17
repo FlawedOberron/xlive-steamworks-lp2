@@ -817,11 +817,13 @@ void OnLobbyChatUpdate(const LobbyChatUpdate_t& update)
 	if (update.m_rgfChatMemberStateChange & k_EChatMemberStateChangeEntered) {
 		SteamFriends()->SetPlayedWith(changed);
 		NetSecureAddrFor(changed);
+		xls::MemberDataMemberChanged(update.m_ulSteamIDLobby, changed.ConvertToUint64()); // known as a lobby member from now on
 		xls::ContentSettle();
 		XLS_LOG_DEBUG("session: %llu joined lobby %llu.", changed.ConvertToUint64(), update.m_ulSteamIDLobby);
 	}
 	else if (BChatMemberStateChangeRemoved(update.m_rgfChatMemberStateChange)) {
 		XLS_LOG_DEBUG("session: %llu left lobby %llu.", changed.ConvertToUint64(), update.m_ulSteamIDLobby);
+		xls::MemberDataMemberLeft(update.m_ulSteamIDLobby, changed.ConvertToUint64());
 		if (!session->host && xls::LobbyOwner(SteamMatchmaking(), session->lobby) == SteamLocalId()) {
 			// Live drops a session from searches once its host deletes it so the migrated host's
 			// publish makes the lobby joinable again.
