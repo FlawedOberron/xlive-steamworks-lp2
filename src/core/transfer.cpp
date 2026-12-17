@@ -130,7 +130,7 @@ struct Serve {
 	uint32_t acked = 0;
 	bool cancelled = false;
 	DWORD lastAck;
-	uint32_t sent = 0; // chunks sent so far: an ack may not claim more
+	uint32_t sent = 0; // chunks sent (or being sent): an ack may not claim more
 };
 std::map<std::pair<uint64_t, uint32_t>, Serve*> g_serves;
 
@@ -188,11 +188,12 @@ DWORD WINAPI ServeJobThread(LPVOID param)
 				ok = false;
 				break;
 			}
-			ok = Send(s->peer, std::vector<uint8_t>(buffer.begin(), buffer.begin() + sizeof(h) + 4 + length));
-			if (ok) {
+			{
+				// before the send: a near player's ack can be here before Send returns
 				std::lock_guard<std::mutex> lock(g_mutex);
 				s->sent = index + 1;
 			}
+			ok = Send(s->peer, std::vector<uint8_t>(buffer.begin(), buffer.begin() + sizeof(h) + 4 + length));
 		}
 		if (ok) {
 			XLS_LOG_INFO("transfer: sent %s %s to %llu in %lu ms.", job->kind.c_str(), job->hash.c_str(), (unsigned long long)s->peer, GetTickCount() - start);

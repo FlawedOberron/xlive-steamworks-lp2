@@ -39,7 +39,7 @@ namespace {
 
 const size_t kMapMaxEntries = 4096;
 const uint64_t kMapMaxTotal = 2048ull << 20;  // unpacked, the whole package
-const uint32_t kMapMaxJson = 64u << 10;
+const uint32_t kMapMaxJson = 4u << 20;       // bot routes (nav_zones) and scripts are in it: 80 KB+ on real maps
 const uint32_t kMapMaxThumbnail = 8u << 20;
 
 bool EndsWith(const std::string& lower, const char* ext)
