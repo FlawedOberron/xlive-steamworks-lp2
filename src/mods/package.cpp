@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <set>
 
 namespace xls::mods {
 
@@ -95,6 +96,28 @@ char Lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
 
 }
 
+uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc)
+{
+	static const struct Table {
+		uint32_t v[256];
+		Table()
+		{
+			for (uint32_t i = 0; i < 256; i++) {
+				uint32_t c = i;
+				for (int k = 0; k < 8; k++) {
+					c = c & 1 ? (c >> 1) ^ 0xedb88320 : c >> 1;
+				}
+				v[i] = c;
+			}
+		}
+	} table;
+	crc = ~crc;
+	for (size_t i = 0; i < size; i++) {
+		crc = table.v[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
+	}
+	return ~crc;
+}
+
 namespace {
 
 // size bytes of file at offset
@@ -128,6 +151,7 @@ bool Zip::Open(const std::wstring& path)
 	if (file.h == INVALID_HANDLE_VALUE || !GetFileSizeEx(file.h, &size) || size.QuadPart < 22 || size.QuadPart >= (1LL << 32)) {
 		return false;
 	}
+	m_size = (uint64_t)size.QuadPart;
 	// End of central directory: last 'PK\5\6' within the final 64 KB + 22 bytes.
 	uint64_t total = (uint64_t)size.QuadPart;
 	size_t tailSize = (size_t)std::min<uint64_t>(total, 65535 + 22);
@@ -164,12 +188,17 @@ bool Zip::Open(const std::wstring& path)
 		}
 		const uint8_t* h = &dir[at];
 		ZipEntry e;
+		e.flags = U16(h + 8);
 		e.method = U16(h + 10);
+		e.crc = U32(h + 16);
 		e.compressedSize = U32(h + 20);
 		e.size = U32(h + 24);
 		uint16_t nameLength = U16(h + 28), extra = U16(h + 30), comment = U16(h + 32);
 		e.localHeader = U32(h + 42);
 		if (at + 46 + nameLength > dir.size()) {
+			return false;
+		}
+		if ((uint64_t)e.localHeader + 30 > total) {
 			return false;
 		}
 		e.name.assign((const char*)h + 46, nameLength);
@@ -194,20 +223,94 @@ const ZipEntry* Zip::Find(const std::string& name) const
 	return nullptr;
 }
 
-bool Zip::Read(const ZipEntry& e, Bytes* out) const
+// Where entry e's data starts: its local header is there and names it as the central directory does, and the data
+// ends inside the file.
+bool Zip::LocalData(const ZipEntry& e, void* handle, uint64_t* at) const
 {
-	File file(m_path);
 	uint8_t h[30];
-	if (file.h == INVALID_HANDLE_VALUE || !ReadAt(file.h, e.localHeader, sizeof(h), h) || U32(h) != 0x04034b50) {
+	if (!ReadAt((HANDLE)handle, e.localHeader, sizeof(h), h) || U32(h) != 0x04034b50 || U16(h + 26) != e.name.size()) {
 		return false;
 	}
-	uint64_t data = (uint64_t)e.localHeader + 30 + U16(h + 26) + U16(h + 28);
+	*at = (uint64_t)e.localHeader + 30 + U16(h + 26) + U16(h + 28);
+	return *at + e.compressedSize <= m_size;
+}
+
+bool Zip::Read(const ZipEntry& e, Bytes* out) const
+{
+	out->clear();
+	if ((e.flags & 1) || (e.method != 0 && e.method != 8) || e.size > kZipMaxEntry || e.compressedSize > kZipMaxEntry) {
+		return false;
+	}
+	File file(m_path);
+	uint64_t data = 0;
+	if (file.h == INVALID_HANDLE_VALUE || !LocalData(e, file.h, &data)) {
+		return false;
+	}
+	bool ok;
 	if (e.method == 0) {
 		out->resize(e.size);
-		return e.compressedSize == e.size && ReadAt(file.h, data, e.size, out->data());
+		ok = e.compressedSize == e.size && ReadAt(file.h, data, e.size, out->data());
 	}
-	Bytes packed(e.compressedSize);
-	return e.method == 8 && ReadAt(file.h, data, packed.size(), packed.data()) && Inflate(packed.data(), packed.size(), e.size, out);
+	else {
+		Bytes packed(e.compressedSize);
+		ok = ReadAt(file.h, data, packed.size(), packed.data()) && Inflate(packed.data(), packed.size(), e.size, out);
+	}
+	if (!ok || Crc32(out->data(), out->size()) != e.crc) {
+		out->clear();
+		return false;
+	}
+	return true;
+}
+
+bool Zip::Verify(bool contents, uint64_t maxTotal, std::string* why) const
+{
+	auto fail = [why](const std::string& what) {
+		if (why) {
+			*why = what;
+		}
+		return false;
+	};
+	File file(m_path);
+	if (file.h == INVALID_HANDLE_VALUE) {
+		return fail("cannot open the archive");
+	}
+	std::set<std::string> names;
+	uint64_t total = 0;
+	for (const ZipEntry& e : m_entries) {
+		std::string lower = e.name;
+		for (char& c : lower) {
+			c = Lower(c);
+		}
+		if (!names.insert(lower).second) {
+			return fail("\"" + e.name + "\" is in the archive twice");
+		}
+		if (e.flags & 1) {
+			return fail("\"" + e.name + "\" is encrypted");
+		}
+		if (e.method != 0 && e.method != 8) {
+			return fail("\"" + e.name + "\" uses an unsupported compression method");
+		}
+		if (e.size > kZipMaxEntry || e.compressedSize > kZipMaxEntry || (e.method == 0 && e.size != e.compressedSize)) {
+			return fail("\"" + e.name + "\" has an impossible size");
+		}
+		total += e.size;
+		if (total > maxTotal) {
+			return fail("the archive unpacks to more than the limit");
+		}
+		uint64_t at = 0;
+		if (!LocalData(e, file.h, &at)) {
+			return fail("\"" + e.name + "\" is not where the archive's directory says");
+		}
+	}
+	if (contents) {
+		for (const ZipEntry& e : m_entries) {
+			Bytes data;
+			if (!Read(e, &data)) {
+				return fail("\"" + e.name + "\" is damaged (its checksum doesn't match)");
+			}
+		}
+	}
+	return true;
 }
 
 bool ArcRead(const Bytes& f, std::vector<ArcEntry>* out, bool keepPacked)
@@ -229,7 +332,8 @@ bool ArcRead(const Bytes& f, std::vector<ArcEntry>* out, bool keepPacked)
 		uint32_t stored = U32(h + 68), sizeField = U32(h + 72), offset = U32(h + 76);
 		uint32_t size = sizeField & 0x1fffffff;
 		e.flags = sizeField >> 29;
-		if ((size_t)offset + stored > f.size()) {
+		// in 64 bits: offset + stored wraps a 32-bit size_t, and the check would pass for data outside the file
+		if ((uint64_t)offset + stored > f.size() || size > kArcMaxEntry || stored > kArcMaxEntry) {
 			return false;
 		}
 		const uint8_t* src = &f[offset];
@@ -246,6 +350,28 @@ bool ArcRead(const Bytes& f, std::vector<ArcEntry>* out, bool keepPacked)
 			e.packed.assign(src, src + stored);
 		}
 		out->push_back(std::move(e));
+	}
+	return true;
+}
+
+bool ArcSafeName(const std::string& name)
+{
+	if (name.empty() || name.size() >= 64 || name[0] == '\\' || name[0] == '/') {
+		return false;
+	}
+	size_t start = 0;
+	for (size_t i = 0; i <= name.size(); i++) {
+		char c = i < name.size() ? name[i] : '\\';
+		if (i < name.size() && (c < 0x20 || c > 0x7e || c == ':' || c == '/')) {
+			return false;
+		}
+		if (c == '\\') {
+			std::string part = name.substr(start, i - start);
+			if (part.empty() || part == "." || part == "..") {
+				return false;
+			}
+			start = i + 1;
+		}
 	}
 	return true;
 }

@@ -863,7 +863,17 @@ DWORD WINAPI DownloadThread(LPVOID param)
 		XLS_LOG_WARN("mods: map %s from the host does not match its hash, dropped.", d->hash.c_str());
 		ok = false;
 	}
-	ok = ok && zip.Open(path) && ReadManifest(zip, map.package, &map);
+	ok = ok && zip.Open(path);
+	if (ok) {
+		// what's in it before it's listed: only map files, nothing executable, within the limits (the contents are
+		// read and checked again in full before anything is unpacked)
+		std::string why;
+		if (!ValidateMapPackage(zip, false, &why)) {
+			XLS_LOG_WARN("mods: map %s from the host refused: %s.", d->hash.c_str(), why.c_str());
+			ok = false;
+		}
+	}
+	ok = ok && ReadManifest(zip, map.package, &map);
 	if (!ok) {
 		DeleteFileW(path.c_str());
 	}

@@ -21,6 +21,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <string.h>
 
 #include <algorithm>
@@ -232,7 +233,35 @@ std::string BundleHash(const Bytes& bundle)
 	return text;
 }
 
-// Writes a bundle's files into dir (flat, plain names only).
+// A file name inside a bundle someone else sent: a plain, printable name that Windows can't read as something else
+// (no folders, drive letters, ".." or device names such as CON / NUL / COM1, no trailing dot or space).
+bool BundleNameSafe(const std::string& name)
+{
+	if (name.empty() || name.size() > 100 || name.back() == '.' || name.back() == ' ' || name.find("..") != std::string::npos) {
+		return false;
+	}
+	for (char c : name) {
+		if (c < 0x20 || c > 0x7e || strchr("/\\:*?\"<>|", c)) {
+			return false;
+		}
+	}
+	std::string stem = name.substr(0, name.find('.'));
+	for (char& c : stem) {
+		c = (char)toupper((unsigned char)c);
+	}
+	static const char* const kDevices[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+	                                       "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+	for (const char* d : kDevices) {
+		if (stem == d) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Writes a bundle's files into dir (flat, plain names only). The whole bundle is parsed and checked first, nothing is
+// written unless all of it passes: at most 64 files, each named once, lpc.json (small) or a file that starts like an
+// rModel, rTexture, rChain or rChainCol (what MakeBundle packs); anything else (a program, a script) refuses it.
 bool UnpackBundle(const Bytes& b, const std::wstring& dir)
 {
 	if (b.size() < 8 || memcmp(b.data(), "LPCB", 4) != 0) {
@@ -240,8 +269,17 @@ bool UnpackBundle(const Bytes& b, const std::wstring& dir)
 	}
 	auto get32 = [&](size_t o) { return (uint32_t)b[o] | (uint32_t)b[o + 1] << 8 | (uint32_t)b[o + 2] << 16 | (uint32_t)b[o + 3] << 24; };
 	uint32_t count = get32(4);
+	if (count == 0 || count > 64) {
+		return false;
+	}
+	struct Item {
+		std::string name;
+		size_t at, size;
+	};
+	std::vector<Item> items;
+	std::set<std::string> seen;
+	bool manifest = false;
 	size_t o = 8;
-	SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
 	for (uint32_t i = 0; i < count; i++) {
 		if (o + 2 > b.size()) {
 			return false;
@@ -253,15 +291,41 @@ bool UnpackBundle(const Bytes& b, const std::wstring& dir)
 		std::string name((const char*)&b[o + 2], n);
 		uint32_t size = get32(o + 2 + n);
 		o += 2 + n + 4;
-		if (name.empty() || name.find_first_of("/\\:") != std::string::npos || name.find("..") != std::string::npos || o + size > b.size()) {
+		if (!BundleNameSafe(name) || size > b.size() - o) {
 			return false;
 		}
-		if (!WriteWholeFile(dir + Utf8ToWide(name.c_str()), Bytes(b.begin() + o, b.begin() + o + size))) {
+		std::string lower = name;
+		for (char& c : lower) {
+			c = (char)tolower((unsigned char)c);
+		}
+		if (!seen.insert(lower).second) {
 			return false;
 		}
+		const uint8_t* data = &b[o];
+		if (lower == "lpc.json") {
+			manifest = true;
+			if (size > (256u << 10)) {
+				return false;
+			}
+		}
+		else if (size < 16 || (memcmp(data, "MOD\0", 4) != 0 && memcmp(data, "TEX\0", 4) != 0 && memcmp(data, "CHN\0", 4) != 0 &&
+		                       memcmp(data, "CCL\0", 4) != 0)) {
+			XLS_LOG_WARN("mods: parts: a bundle's %s is not an rModel, rTexture, rChain or rChainCol; bundle refused.", name.c_str());
+			return false;
+		}
+		items.push_back({name, o, size});
 		o += size;
 	}
-	return o == b.size();
+	if (o != b.size() || !manifest) {
+		return false;
+	}
+	SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+	for (const Item& it : items) {
+		if (!WriteWholeFile(dir + Utf8ToWide(it.name.c_str()), Bytes(b.begin() + it.at, b.begin() + it.at + it.size))) {
+			return false;
+		}
+	}
+	return true;
 }
 
 // rChainCol: u32 count at 0x08, 64-byte shapes from 0x10 (u16 joint a at +4, i16 joint b at +6, -1 = none).
