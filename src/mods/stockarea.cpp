@@ -37,18 +37,6 @@ namespace xls::mods {
 
 namespace {
 
-uint32_t Crc32(const uint8_t* p, size_t n)
-{
-	uint32_t crc = ~0u;
-	for (size_t i = 0; i < n; i++) {
-		crc ^= p[i];
-		for (int k = 0; k < 8; k++) {
-			crc = crc >> 1 ^ (0xedb88320u & (0u - (crc & 1)));
-		}
-	}
-	return ~crc;
-}
-
 struct Cursor {
 	const uint8_t* p;
 	const uint8_t* end;

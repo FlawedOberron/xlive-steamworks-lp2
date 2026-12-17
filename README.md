@@ -157,25 +157,45 @@ time from your own copy of the game.
 
 ## Building
 
-The dll is 32-bit (LP2 is a 32-bit game). The Steamworks SDK is fetched at a pinned revision unless
-`-DSTEAMWORKS_SDK_DIR=path/to/sdk` is given.
+The dll is 32-bit (LP2 is a 32-bit game) and is built with MinGW-w64 GCC, on Windows (MSYS2) or Linux. Visual
+Studio's compiler can't build it: the mods use GCC extensions (inline assembly, `__builtin_*`, attributes). The
+Steamworks SDK is fetched at a pinned revision unless `-DSTEAMWORKS_SDK_DIR=path/to/sdk` is given.
 
-Windows (Visual Studio):
+Windows ([MSYS2](https://www.msys2.org), no Linux needed): install MSYS2, open the **MSYS2 MINGW32** shell (the
+32-bit one, not UCRT64 or MINGW64) and run
 
 ```
-cmake -B build -G "Visual Studio 16 2019" -A Win32
-cmake --build build --config Release
+pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja mingw-w64-i686-python git zip openssl
+cmake -B ../lp2-build/mingw -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build ../lp2-build/mingw
 ```
 
 Linux (MinGW-w64 cross compiler, `i686-w64-mingw32-g++`):
 
 ```
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/mingw32.cmake
-cmake --build build
+cmake -B ../lp2-build/mingw -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/mingw32.cmake
+cmake --build ../lp2-build/mingw
 ```
 
-The dll lands in `bin/xlive.dll`, with `steam_api.dll` and the example configuration next to it.
-More build options (tests, smoke tool) are in [docs/XLIVE-STEAMWORKS.md](docs/XLIVE-STEAMWORKS.md#building).
+The dll lands in `bin/xlive.dll`, with `xlive_relay.exe`, `steam_api.dll` and the example configuration next to it.
+More build options (tests, smoke tool) are in [docs/XLIVE-STEAMWORKS.md](docs/XLIVE-STEAMWORKS.md#building) (its
+Visual Studio instructions are the original xlive-steamworks project's and don't apply to this one).
+
+### Releases
+
+`release/make.sh` builds both release zips from that build folder (`../lp2-build/mingw`, or `BUILD=...`), in the
+MINGW32 shell or on Linux. Every release is signed: the self-updater installs only updates whose `update.manifest`
+(the tag, and each file's size and SHA-512) carries a valid Ed25519 signature from the release key, whose public
+half is `src/core/update_key.h`.
+
+```
+release/keygen.sh ~/lp2-keys/update-signing.pem                # once: the key (keep it outside the repository)
+LP2_SIGNING_KEY=~/lp2-keys/update-signing.pem release/make.sh  # dist/*.zip, signed
+LP2_SIGNING_KEY=... release/make.sh --publish NOTES.md         # ...and the GitHub release (needs gh)
+```
+
+`make.sh` refuses a key that isn't the one in `update_key.h`. Back the private key up offline: without it, installed
+copies can't be updated automatically any more.
 
 ## License
 
