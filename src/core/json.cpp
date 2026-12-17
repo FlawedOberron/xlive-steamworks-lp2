@@ -6,9 +6,14 @@
 
 namespace xls {
 
+// Values inside values deeper than this are refused: the parser recurses, and text from another player (a map's
+// map.json, a part's lpc.json) must not be able to run the stack out.
+const int kMaxDepth = 64;
+
 struct Json::Parser {
 	const std::string& text;
 	size_t pos = 0;
+	int depth = 0;
 	std::string error;
 
 	explicit Parser(const std::string& t) : text(t) {}
@@ -54,8 +59,15 @@ struct Json::Parser {
 			return Fail("unexpected end of input");
 		}
 		char c = text[pos];
-		if (c == '{') return ParseObject(out);
-		if (c == '[') return ParseArray(out);
+		if (c == '{' || c == '[') {
+			if (depth >= kMaxDepth) {
+				return Fail("nested too deep");
+			}
+			depth++;
+			bool ok = c == '{' ? ParseObject(out) : ParseArray(out);
+			depth--;
+			return ok;
+		}
 		if (c == '"') {
 			out.m_type = Type::String;
 			return ParseString(out.m_string);

@@ -50,9 +50,18 @@ const size_t kNameMaxBytes = 43;
 std::once_flag g_once;
 std::vector<PartSet> g_sets;
 
+// An rModel whose bone, texture name and material tables lie inside the file (a model can come from another player;
+// BuildLpcEntries and PatchMaterials write into these). In 64 bits: a 32-bit offset + count * size wraps.
 bool IsModel(const Bytes& b)
 {
-	return b.size() > 0x80 && memcmp(b.data(), "MOD\0", 4) == 0;
+	if (b.size() <= 0x80 || memcmp(b.data(), "MOD\0", 4) != 0) {
+		return false;
+	}
+	auto inside = [&](uint32_t at, uint64_t count, uint32_t each) { return count == 0 || (uint64_t)at + count * each <= b.size(); };
+	uint16_t bones = *(const uint16_t*)&b[0x06], materials = *(const uint16_t*)&b[0x0a];
+	uint32_t textures = *(const uint32_t*)&b[0x1c], oBones = *(const uint32_t*)&b[0x24], oTextures = *(const uint32_t*)&b[0x2c];
+	return inside(oBones, bones, 24 + 64) && inside(oTextures, textures, 64) &&
+	       inside(oTextures, (uint64_t)textures * 64 + (uint64_t)materials * 160, 1);
 }
 
 std::string ZipStamp(const std::wstring& zip)
@@ -983,7 +992,7 @@ bool BuildLpcEntries(const std::string& base, const Bytes& modelIn, const std::v
 	}
 	uint32_t ntex = *(uint32_t*)(model.data() + 0x1C);
 	uint32_t oTex = *(uint32_t*)(model.data() + 0x2C);
-	if (oTex + ntex * 64 > model.size()) {
+	if ((uint64_t)oTex + (uint64_t)ntex * 64 > model.size()) {
 		return false;
 	}
 	for (uint32_t i = 0; i < ntex; i++) {
@@ -1048,10 +1057,11 @@ bool PatchMaterials(Bytes* model, const std::vector<MaterialOverride>& overrides
 	uint16_t nmat = *(uint16_t*)(model->data() + 0x0a);
 	uint32_t ntex = *(uint32_t*)(model->data() + 0x1c);
 	uint32_t oTex = *(uint32_t*)(model->data() + 0x2c);
-	size_t oMat = (size_t)oTex + (size_t)ntex * 64;
-	if (oMat + (size_t)nmat * 160 > model->size()) {
+	uint64_t matEnd = (uint64_t)oTex + (uint64_t)ntex * 64 + (uint64_t)nmat * 160;
+	if (matEnd > model->size()) {
 		return false;
 	}
+	size_t oMat = (size_t)(matEnd - (uint64_t)nmat * 160);
 	for (const MaterialOverride& o : overrides) {
 		if (o.colour != colour || o.material >= nmat) {
 			continue;
