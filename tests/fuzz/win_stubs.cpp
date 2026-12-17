@@ -1,10 +1,16 @@
 // Real UTF-8 <-> UTF-16 conversions for the standalone fuzz build (the game links core/utils.cpp; the fuzzer
 // links only the parsers under test, so these two helpers are provided here instead of pulling in utils.cpp).
+#include "core/log.h"
 #include "core/utils.h"
 
 #include <windows.h>
 
 namespace xls {
+
+// The parsers under test log warnings on rejected input; the fuzzer does not need the log, so swallow it.
+void LogWrite(LogLevel, const char*, ...)
+{
+}
 
 std::wstring Utf8ToWide(const char* s, int n)
 {

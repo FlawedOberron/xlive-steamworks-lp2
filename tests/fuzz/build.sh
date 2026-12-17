@@ -18,8 +18,8 @@ CC=${MINGW_CC:-i686-w64-mingw32-gcc}
 "$CXX" -std=c++17 -O1 -g -static -Wl,--stack,1048576 \
 	-I"$REPO/src" -I"$REPO/src/third-party" \
 	"$HERE/fuzz.cpp" "$HERE/win_stubs.cpp" \
-	"$REPO/src/core/json.cpp" "$REPO/src/mods/package.cpp" "$REPO/src/mods/unpack.cpp" \
-	"$OUT/puff.o" -o "$OUT/fuzz.exe"
+	"$REPO/src/core/json.cpp" "$REPO/src/mods/package.cpp" "$REPO/src/mods/unpack.cpp" "$REPO/src/mods/received.cpp" \
+	"$OUT/puff.o" -lshell32 -o "$OUT/fuzz.exe"
 echo "built $OUT/fuzz.exe"
 
 # Native sanitizer build of the JSON reader, if the runtimes are present (Fedora/Nobara: dnf install libasan libubsan).

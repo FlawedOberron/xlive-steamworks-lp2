@@ -13,6 +13,7 @@
 #include "core/json.h"
 #include "core/utils.h"
 #include "mods/package.h"
+#include "mods/received.h"
 #include "mods/unpack.h"
 
 #include <windows.h>
@@ -191,6 +192,47 @@ void RunMapZip(const std::vector<uint8_t>& b)
 	ValidateMapPackage(zip, true, &why);
 }
 
+// A character model from another player, run through the readers that process and rewrite it. The production
+// path only builds a model that passed IsModel, so follow that; but also, less often, drive the write paths on
+// a model IsModel rejects, to fuzz their own bounds checks independently of that gate.
+void RunModel(std::vector<uint8_t> b)
+{
+	MarkCurrent("model", b);
+	bool ok = IsModel(b);
+	if (ok || (Rand() & 3) == 0) {
+		std::vector<ArcEntry> textures(1);
+		textures[0].name = "bd2000_NM-00";
+		textures[0].data.assign(32, 0x11);
+		std::vector<ArcEntry> out;
+		BuildLpcEntries("model\\hm\\lpc\\seed\\bdseed", b, textures, "bd2000", "bd2000_BM-00_A", &out);
+
+		std::vector<MaterialOverride> ov(2);
+		ov[0] = {0, -1, 39, 1.0f}; // every material, highest word
+		ov[1] = {0, 0, 18, 0.5f};
+		std::vector<uint8_t> copy = b;
+		PatchMaterials(&copy, ov, 0);
+
+		std::vector<uint8_t> copy2 = b;
+		float xyz[3] = {1.0f, -2.0f, 0.5f};
+		MoveWeaponMount(&copy2, xyz);
+	}
+	// a rChainCol checked against this model (the game looks each shape's joint up on the model)
+	std::vector<uint8_t> col(16 + 64 * (1 + (Rand() % 8)));
+	for (auto& c : col) {
+		c = (uint8_t)Rand();
+	}
+	uint32_t shapes = (uint32_t)((col.size() - 16) / 64);
+	memcpy(&col[8], &shapes, 4);
+	ChainColMissingJoint(col, b);
+}
+
+// A part bundle (LPCB) from another player.
+void RunBundle(const std::vector<uint8_t>& b, const std::wstring& dir)
+{
+	MarkCurrent("bundle", b);
+	UnpackBundle(b, dir);
+}
+
 }
 
 int main(int argc, char** argv)
@@ -209,10 +251,14 @@ int main(int argc, char** argv)
 	std::vector<uint8_t> lpcJson = ReadWhole(corpus + "/lpc.json");
 	std::vector<uint8_t> arc = ReadWhole(corpus + "/sample.arc");
 	std::vector<uint8_t> mapZip = ReadWhole(corpus + "/map.zip");
-	if (mapJson.empty() || arc.empty() || mapZip.empty()) {
+	std::vector<uint8_t> model = ReadWhole(corpus + "/model.rmodel");
+	std::vector<uint8_t> bundle = ReadWhole(corpus + "/bundle.lpcb");
+	if (mapJson.empty() || arc.empty() || mapZip.empty() || model.empty() || bundle.empty()) {
 		fprintf(stderr, "could not read the seeds in %s\n", corpus.c_str());
 		return 2;
 	}
+	std::wstring bundleDir = TmpPath(L"_bundle");
+	CreateDirectoryW(bundleDir.c_str(), nullptr);
 
 	// The seeds must parse cleanly: a fuzzer that starts from a rejected input tests little.
 	{
@@ -225,9 +271,12 @@ int main(int argc, char** argv)
 		WriteBytes(zp, mapZip.data(), mapZip.size());
 		Zip zip;
 		bool zipOk = zip.Open(zp) && ValidateMapPackage(zip, true, &why);
-		printf("seeds: map.json %s, sample.arc %s, map.zip %s%s%s\n", jsonOk ? "ok" : "BAD", arcOk ? "ok" : "BAD",
-		       zipOk ? "ok" : "BAD", zipOk ? "" : " (", zipOk ? "" : why.c_str());
-		if (!jsonOk || !arcOk || !zipOk) {
+		bool modelOk = IsModel(model);
+		bool bundleOk = UnpackBundle(bundle, bundleDir + L"\\seedcheck");
+		printf("seeds: map.json %s, sample.arc %s, map.zip %s, model.rmodel %s, bundle.lpcb %s%s%s\n",
+		       jsonOk ? "ok" : "BAD", arcOk ? "ok" : "BAD", zipOk ? "ok" : "BAD", modelOk ? "ok" : "BAD",
+		       bundleOk ? "ok" : "BAD", zipOk ? "" : " (map.zip: ", zipOk ? "" : why.c_str());
+		if (!jsonOk || !arcOk || !zipOk || !modelOk || !bundleOk) {
 			return 2;
 		}
 	}
@@ -236,7 +285,7 @@ int main(int argc, char** argv)
 	for (long i = 0; i < iters; i++) {
 		g_round = (uint64_t)i;
 		g_state = seedBase + (uint32_t)i * 2654435761u + 1; // each round independent and reproducible
-		int pick = Rand() % 5;
+		int pick = Rand() % 6;
 		if (pick == 0) {
 			std::vector<uint8_t> b = mapJson;
 			Mutate(b, b.size());
@@ -249,10 +298,18 @@ int main(int argc, char** argv)
 			std::vector<uint8_t> b = arc;
 			Mutate(b, 8 + 80 * 4);
 			RunArc(b);
-		} else {
+		} else if (pick == 3) {
 			std::vector<uint8_t> b = mapZip;
 			Mutate(b, b.size()); // a small zip: mutate anywhere
 			RunMapZip(b);
+		} else if (pick == 4) {
+			std::vector<uint8_t> b = model;
+			Mutate(b, 0x80); // the header holds the table offsets and counts
+			RunModel(std::move(b));
+		} else {
+			std::vector<uint8_t> b = bundle;
+			Mutate(b, 8 + 64); // the LPCB header and first entry's name/length
+			RunBundle(b, bundleDir);
 		}
 		accepted++;
 		if ((i & 0x3fff) == 0 && i) {
@@ -266,5 +323,6 @@ int main(int argc, char** argv)
 	DeleteFileW(TmpPath(L"_current.bin").c_str());
 	DeleteFileW(TmpPath(L"_current.txt").c_str());
 	printf("done: %ld rounds, no crash (seed base %u)\n", accepted, seedBase);
+	(void)bundleDir;
 	return 0;
 }
