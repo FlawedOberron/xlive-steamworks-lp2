@@ -2,7 +2,7 @@
 #include "core/transfer.h"
 
 #include "core/log.h"
-#include "core/memberdata.h"
+#include "core/peers.h"
 #include "core/steam.h"
 #include "core/utils.h"
 
@@ -210,18 +210,6 @@ DWORD WINAPI ServeJobThread(LPVOID param)
 
 std::map<uint64_t, std::deque<DWORD>> g_requestTimes; // per player: when their last requests came (rate limit)
 
-bool IsLoopback(uint64_t peer)
-{
-	std::lock_guard<std::mutex> lock(g_loopMutex);
-	return g_loopPeers.count(peer) != 0;
-}
-
-// Only the players we're in a lobby with (and the in-process test peers) may ask us for content or send us any.
-bool PeerAllowed(uint64_t peer)
-{
-	return IsLoopback(peer) || MemberDataSharesLobby(peer);
-}
-
 void OnRequest(uint64_t peer, uint32_t id, const uint8_t* body, size_t size)
 {
 	// {u8 kind length, kind, u8 hash length, hash}, exactly
@@ -287,10 +275,6 @@ void OnMessage(uint64_t peer, const uint8_t* data, size_t size)
 		return;
 	}
 	if (h.type == kRequest) {
-		if (!PeerAllowed(peer)) {
-			XLS_LOG_DEBUG("transfer: request from %llu, who isn't in our lobby, ignored.", (unsigned long long)peer);
-			return;
-		}
 		OnRequest(peer, h.id, body, bodySize);
 		return;
 	}
@@ -375,16 +359,61 @@ void OnMessage(uint64_t peer, const uint8_t* data, size_t size)
 	g_changed.notify_all();
 }
 
+// Requests from someone not in our lobby: kept for a moment, as a new member's request can be here
+// before Steam's news of them (it is reliable: they won't ask again). The other messages only count
+// from the peer a transfer already runs with.
+struct HeldRequest {
+	uint64_t peer;
+	std::vector<uint8_t> message;
+	DWORD since;
+};
+const DWORD kHeldRequestMs = 3000;
+const size_t kMaxHeldRequests = 16;
+
+void OnRemoteMessage(uint64_t peer, const uint8_t* data, size_t size, std::vector<HeldRequest>* held)
+{
+	if (size < sizeof(Head) || data[0] != kRequest || PeerInLobby(peer)) {
+		OnMessage(peer, data, size);
+	}
+	else if (held->size() < kMaxHeldRequests && size <= sizeof(Head) + 2 + 255 + 255) {
+		held->push_back({peer, std::vector<uint8_t>(data, data + size), GetTickCount()});
+	}
+	else {
+		PeerDropped(peer, "a content request (not in our lobby)");
+	}
+}
+
+void PumpHeldRequests(std::vector<HeldRequest>* held)
+{
+	for (size_t i = 0; i < held->size();) {
+		bool allowed = PeerInLobby((*held)[i].peer);
+		if (!allowed && GetTickCount() - (*held)[i].since < kHeldRequestMs) {
+			i++;
+			continue;
+		}
+		HeldRequest r = std::move((*held)[i]);
+		held->erase(held->begin() + i);
+		if (allowed) {
+			OnMessage(r.peer, r.message.data(), r.message.size());
+		}
+		else {
+			PeerDropped(r.peer, "a content request (not in our lobby)");
+		}
+	}
+}
+
 DWORD WINAPI PumpThread(LPVOID)
 {
 	MemScope memScope(kMemNetwork);
 	SteamNetworkingMessage_t* messages[32];
+	std::vector<HeldRequest> held;
 	for (;;) {
 		int count = SteamReady() && SteamNetworkingMessages() ? SteamNetworkingMessages()->ReceiveMessagesOnChannel(kTransferChannel, messages, 32) : 0;
 		for (int i = 0; i < count; i++) {
-			OnMessage(messages[i]->m_identityPeer.GetSteamID64(), (const uint8_t*)messages[i]->m_pData, (size_t)messages[i]->m_cbSize);
+			OnRemoteMessage(messages[i]->m_identityPeer.GetSteamID64(), (const uint8_t*)messages[i]->m_pData, (size_t)messages[i]->m_cbSize, &held);
 			messages[i]->Release();
 		}
+		PumpHeldRequests(&held);
 		std::deque<std::pair<uint64_t, std::vector<uint8_t>>> loop;
 		{
 			std::lock_guard<std::mutex> lock(g_loopMutex);

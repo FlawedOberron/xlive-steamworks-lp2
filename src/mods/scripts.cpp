@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "core/steam.h"
 #include "core/utils.h"
+#include "core/peers.h"
 
 #include <windows.h>
 
@@ -1514,7 +1515,14 @@ DWORD WINAPI SyncThread(LPVOID)
 			SteamNetworkingMessage_t* in[32];
 			int count = SteamNetworkingMessages()->ReceiveMessagesOnChannel(kChannel, in, 32);
 			for (int i = 0; i < count; i++) {
-				OnMessage((const uint8_t*)in[i]->m_pData, (size_t)in[i]->m_cbSize, key, volumes, now, follow);   // checks the key itself
+				// following: only the host's word counts; hosting (or alone): only our members' reports
+				uint64_t from = in[i]->m_identityPeer.GetSteamID64();
+				if (follow ? from == host : PeerInLobby(from)) {
+					OnMessage((const uint8_t*)in[i]->m_pData, (size_t)in[i]->m_cbSize, key, volumes, now, follow);   // checks the key itself
+				}
+				else {
+					PeerDropped(from, follow ? "a script / mode message (not the host)" : "a script / mode message (not in our lobby)");
+				}
 				in[i]->Release();
 			}
 		}

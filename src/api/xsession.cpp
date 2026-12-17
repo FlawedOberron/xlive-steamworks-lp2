@@ -8,6 +8,7 @@
 #include "core/enumerator.h"
 #include "core/log.h"
 #include "core/memberdata.h"
+#include "core/peers.h"
 #include "core/net.h"
 #include "core/notify.h"
 #include "core/overlapped.h"
@@ -607,6 +608,7 @@ void SessionsShutdown()
 		if (entry.second->lobby.IsValid() && SteamReady() && !entry.second->deleted) {
 			SteamMatchmaking()->LeaveLobby(entry.second->lobby);
 			xls::MemberDataLobbyLeft((entry.second->lobby).ConvertToUint64());
+			xls::PeersLobbyLeft(entry.second->lobby.ConvertToUint64());
 			XLS_LOG_INFO("session: left lobby %llu (shutdown).", entry.second->lobby.ConvertToUint64());
 		}
 		CloseHandle(entry.first);
@@ -631,6 +633,7 @@ bool SessionCloseHandle(HANDLE session)
 	if (!it->second->deleted && it->second->lobby.IsValid() && SteamReady()) {
 		SteamMatchmaking()->LeaveLobby(it->second->lobby);
 		xls::MemberDataLobbyLeft((it->second->lobby).ConvertToUint64());
+		xls::PeersLobbyLeft(it->second->lobby.ConvertToUint64());
 		XLS_LOG_INFO("session: left lobby %llu (handle closed).", it->second->lobby.ConvertToUint64());
 	}
 	g_sessions.erase(it);
@@ -814,16 +817,18 @@ void OnLobbyChatUpdate(const LobbyChatUpdate_t& update)
 		return;
 	}
 	CSteamID changed(update.m_ulSteamIDUserChanged);
+	PeersRefresh();
+	if (update.m_rgfChatMemberStateChange & (k_EChatMemberStateChangeLeft | k_EChatMemberStateChangeKicked | k_EChatMemberStateChangeBanned)) {
+		PeersMemberLeft(update.m_ulSteamIDLobby, update.m_ulSteamIDUserChanged);
+	}
 	if (update.m_rgfChatMemberStateChange & k_EChatMemberStateChangeEntered) {
 		SteamFriends()->SetPlayedWith(changed);
 		NetSecureAddrFor(changed);
-		xls::MemberDataMemberChanged(update.m_ulSteamIDLobby, changed.ConvertToUint64()); // known as a lobby member from now on
 		xls::ContentSettle();
 		XLS_LOG_DEBUG("session: %llu joined lobby %llu.", changed.ConvertToUint64(), update.m_ulSteamIDLobby);
 	}
 	else if (BChatMemberStateChangeRemoved(update.m_rgfChatMemberStateChange)) {
 		XLS_LOG_DEBUG("session: %llu left lobby %llu.", changed.ConvertToUint64(), update.m_ulSteamIDLobby);
-		xls::MemberDataMemberLeft(update.m_ulSteamIDLobby, changed.ConvertToUint64());
 		if (!session->host && xls::LobbyOwner(SteamMatchmaking(), session->lobby) == SteamLocalId()) {
 			// Live drops a session from searches once its host deletes it so the migrated host's
 			// publish makes the lobby joinable again.
@@ -884,6 +889,7 @@ void OnLobbyKicked(const LobbyKicked_t& kicked)
 	std::shared_ptr<Session> session = FindByLobby(CSteamID(kicked.m_ulSteamIDLobby));
 	if (session) {
 		XLS_LOG_WARN("session: removed from lobby %llu.", kicked.m_ulSteamIDLobby);
+		PeersLobbyLeft(kicked.m_ulSteamIDLobby);
 		session->deleted = true;
 		session->state = XSESSION_STATE_DELETED;
 	}
@@ -950,6 +956,7 @@ DWORD WINAPI XSessionCreate(DWORD dwFlags, DWORD dwUserIndex, DWORD dwMaxPublicS
 			PublishSession(*session);
 			PublishRichPresenceConnect(session.get());
 			xls::ContentSettle();
+			xls::PeersLobbyEntered(session->lobby.ConvertToUint64());
 			xls::MemberDataLobbyEntered(session->lobby.ConvertToUint64());
 			*pqwSessionNonce = session->nonce;
 			*pSessionInfo = session->info;
@@ -981,6 +988,7 @@ DWORD WINAPI XSessionCreate(DWORD dwFlags, DWORD dwUserIndex, DWORD dwMaxPublicS
 	session->lobby = lobby;
 	session->info = *pSessionInfo;
 	auto call = std::make_shared<xls::SteamCall<LobbyEnter_t>>();
+	xls::PeersLobbyEntered(lobby.ConvertToUint64());
 	call->Start(xls::SteamMatchmaking()->JoinLobby(lobby));
 	XLS_LOG_INFO("session: joining lobby %llu.", lobby.ConvertToUint64());
 	return xls::RunAsync(pOverlapped, [session, call, pqwSessionNonce, pSessionInfo](XOVERLAPPED* overlapped) {
@@ -994,6 +1002,7 @@ DWORD WINAPI XSessionCreate(DWORD dwFlags, DWORD dwUserIndex, DWORD dwMaxPublicS
 				result = (DWORD)XONLINE_E_SESSION_FULL;
 			}
 			XLS_LOG_ERROR("session: JoinLobby failed (%u).", call->result.m_EChatRoomEnterResponse);
+			xls::PeersLobbyLeft(session->lobby.ConvertToUint64());
 			session->deleted = true;
 			xls::OverlappedComplete(overlapped, result);
 			return true;
@@ -1019,6 +1028,7 @@ DWORD WINAPI XSessionCreate(DWORD dwFlags, DWORD dwUserIndex, DWORD dwMaxPublicS
 		}
 		PublishRichPresenceConnect(session.get());
 		xls::ContentSettle();
+		xls::PeersRefresh();
 		xls::MemberDataLobbyEntered(session->lobby.ConvertToUint64());
 		*pqwSessionNonce = session->nonce;
 		*pSessionInfo = session->info;
@@ -1158,6 +1168,7 @@ DWORD WINAPI XSessionDelete(HANDLE hSession, XOVERLAPPED* pOverlapped)
 	if (!session->deleted && session->lobby.IsValid() && xls::SteamReady()) {
 		xls::SteamMatchmaking()->LeaveLobby(session->lobby);
 		xls::MemberDataLobbyLeft((session->lobby).ConvertToUint64());
+		xls::PeersLobbyLeft(session->lobby.ConvertToUint64());
 		XLS_LOG_INFO("session: left lobby %llu.", session->lobby.ConvertToUint64());
 	}
 	session->deleted = true;
@@ -1235,6 +1246,7 @@ DWORD WINAPI XSessionLeaveLocal(HANDLE hSession, DWORD dwUserCount, const DWORD*
 		if (pdwUserIndexes[i] == 0 && !session->host && !session->deleted && session->lobby.IsValid() && xls::SteamReady()) {
 			xls::SteamMatchmaking()->LeaveLobby(session->lobby);
 			xls::MemberDataLobbyLeft((session->lobby).ConvertToUint64());
+			xls::PeersLobbyLeft(session->lobby.ConvertToUint64());
 			XLS_LOG_INFO("session: left lobby %llu (local user left).", session->lobby.ConvertToUint64());
 			session->deleted = true;
 			PublishRichPresenceConnect(nullptr);

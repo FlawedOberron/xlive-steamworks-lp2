@@ -387,7 +387,7 @@ bool ConfigLoad()
 			const Json& sessions = root["sessions"];
 			config.lobbyKeyPrefix = sessions["lobby_key_prefix"].GetString("xl_");
 			config.lobbyDistanceFilter = (int)sessions["lobby_distance_filter"].GetInt(3);
-			config.sessionsAcceptAnyPeer = sessions["accept_any_peer"].GetBool(true);
+			config.sessionsAcceptAnyPeer = sessions["accept_any_peer"].GetBool(false);
 			config.startWaitSeconds = (uint32_t)sessions["start_wait_seconds"].GetInt(180);
 			config.compatibleVersions.clear();
 			const Json& versions = sessions["compatible_versions"];

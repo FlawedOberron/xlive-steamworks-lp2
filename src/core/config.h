@@ -78,7 +78,7 @@ struct Config {
 	// Sessions.
 	std::string lobbyKeyPrefix = "xl_";
 	int lobbyDistanceFilter = 3;        // ELobbyDistanceFilter, 3 = worldwide (1 = Steam default: own region only).
-	bool sessionsAcceptAnyPeer = true;  // Accept SteamNetworkingMessages sessions from anyone.
+	bool sessionsAcceptAnyPeer = false; // Game data from anyone, not only the members of our lobby (peers.h). Never the mods' host messages.
 	uint32_t asyncTimeoutMs = 15000;
 
 	// Networking.

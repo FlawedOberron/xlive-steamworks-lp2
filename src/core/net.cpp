@@ -1,4 +1,5 @@
 #include "core/net.h"
+#include "core/peers.h"
 
 #include "core/config.h"
 #include "core/log.h"
@@ -612,11 +613,62 @@ void PumpDatagrams()
 				const DatagramHeader* header = (const DatagramHeader*)message->m_pData;
 				if (header->kind == kDatagramData) {
 					CSteamID from = message->m_identityPeer.GetSteamID();
+					if (!PeerAllowed(from.ConvertToUint64())) {
+						PeerDropped(from.ConvertToUint64(), "game data (not in our lobby)");
+						message->Release();
+						continue;
+					}
 					IN_ADDR alias = NetSecureAddrFor(from);
 					DeliverLocal(socket->port, alias, header->sourcePort, (const uint8_t*)message->m_pData + sizeof(DatagramHeader), message->m_cbSize - sizeof(DatagramHeader));
 				}
 			}
 			message->Release();
+		}
+	}
+}
+
+// Connections to our listen sockets from someone not in our lobby (yet, as far as Steam has told us).
+struct HeldConnection {
+	HSteamNetConnection connection;
+	HSteamListenSocket listen;
+	uint64_t peer;
+	DWORD since;
+};
+std::vector<HeldConnection> g_heldConnections;
+const DWORD kHeldConnectionMs = 3000;
+const size_t kMaxHeldConnections = 32;
+
+void AcceptIncoming(XlsSocket* listener, HSteamNetConnection connection)
+{
+	if (SteamNetworkingSockets()->AcceptConnection(connection) == k_EResultOK) {
+		listener->acceptQueue.push_back(connection);
+		listener->Signal(FD_ACCEPT);
+	}
+}
+
+void RefuseIncoming(HSteamNetConnection connection, uint64_t peer)
+{
+	PeerDropped(peer, "a connection (not in our lobby)");
+	SteamNetworkingSockets()->CloseConnection(connection, 0, nullptr, false);
+}
+
+void PumpHeldConnections()
+{
+	for (size_t i = 0; i < g_heldConnections.size();) {
+		HeldConnection held = g_heldConnections[i];
+		auto listener = g_socketByListen.find(held.listen);
+		bool gone = listener == g_socketByListen.end();   // Steam closed it with its listen socket
+		bool allowed = !gone && PeerAllowed(held.peer);
+		if (!gone && !allowed && GetTickCount() - held.since < kHeldConnectionMs) {
+			i++;
+			continue;
+		}
+		g_heldConnections.erase(g_heldConnections.begin() + i);
+		if (allowed) {
+			AcceptIncoming(listener->second, held.connection);
+		}
+		else if (!gone) {
+			RefuseIncoming(held.connection, held.peer);
 		}
 	}
 }
@@ -952,6 +1004,7 @@ void NetPump()
 		PumpControlChannel();
 		PumpDatagrams();
 		PumpStreams();
+		PumpHeldConnections();
 	}
 	PumpRealSockets();
 	PumpQos();
@@ -2109,20 +2162,20 @@ void OnNetSessionRequest(const SteamNetworkingIdentity& remote)
 	if (!SteamReady() || !SteamNetworkingMessages()) {
 		return;
 	}
+	// Anyone may open a session: a player searching for a match probes hosts whose lobby they are not
+	// in. What else they send is dropped where it is received (PeerAllowed), and only a lobby member
+	// gets an address the title can see.
 	CSteamID steamId = remote.GetSteamID();
-	bool accept = Cfg().sessionsAcceptAnyPeer;
-	if (!accept) {
-		std::lock_guard<std::recursive_mutex> lock(g_mutex);
-		accept = g_aliasBySteamId.count(steamId.ConvertToUint64()) > 0 || (SteamFriends() && SteamFriends()->HasFriend(steamId, k_EFriendFlagImmediate));
-	}
-	if (accept) {
-		SteamNetworkingMessages()->AcceptSessionWithUser(remote);
+	bool allowed = PeerAllowed(steamId.ConvertToUint64());
+	SteamNetworkingMessages()->AcceptSessionWithUser(remote);
+	if (allowed) {
 		NetSecureAddrFor(steamId);
-		XLS_LOG_DEBUG("net: accepted session from %llu.", steamId.ConvertToUint64());
 	}
 	else {
-		XLS_LOG_INFO("net: refused session from unknown user %llu.", steamId.ConvertToUint64());
+		std::lock_guard<std::recursive_mutex> lock(g_mutex);
+		g_hadPeers = true;
 	}
+	XLS_LOG_DEBUG("net: accepted session from %llu%s.", steamId.ConvertToUint64(), allowed ? "" : " (not in our lobby: QoS probes only)");
 }
 
 void OnNetSessionFailed(const SteamNetConnectionInfo_t& info)
@@ -2147,9 +2200,24 @@ void OnNetConnectionStatusChanged(const SteamNetConnectionStatusChangedCallback_
 		// A new incoming connection on one of our listen sockets.
 		auto listener = g_socketByListen.find(change.m_info.m_hListenSocket);
 		if (listener != g_socketByListen.end() && state == k_ESteamNetworkingConnectionState_Connecting) {
-			if (SteamNetworkingSockets()->AcceptConnection(connection) == k_EResultOK) {
-				listener->second->acceptQueue.push_back(connection);
-				listener->second->Signal(FD_ACCEPT);
+			uint64_t peer = change.m_info.m_identityRemote.GetSteamID64();
+			if (PeerAllowed(peer)) {
+				AcceptIncoming(listener->second, connection);
+			}
+			else if (g_heldConnections.size() < kMaxHeldConnections) {
+				g_heldConnections.push_back({connection, change.m_info.m_hListenSocket, peer, GetTickCount()});
+			}
+			else {
+				RefuseIncoming(connection, peer);
+			}
+		}
+		else if (state == k_ESteamNetworkingConnectionState_ClosedByPeer || state == k_ESteamNetworkingConnectionState_ProblemDetectedLocally) {
+			for (size_t i = 0; i < g_heldConnections.size(); i++) {
+				if (g_heldConnections[i].connection == connection) {
+					g_heldConnections.erase(g_heldConnections.begin() + i);
+					SteamNetworkingSockets()->CloseConnection(connection, 0, nullptr, false);
+					break;
+				}
 			}
 		}
 		return;

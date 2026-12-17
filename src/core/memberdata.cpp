@@ -17,7 +17,6 @@ std::recursive_mutex g_mutex;
 std::map<std::string, std::string> g_local;                         // key -> our value
 std::map<std::string, std::vector<MemberDataListener>> g_listeners; // key -> listeners
 std::set<uint64_t> g_lobbies;                                       // lobbies we're in
-std::set<std::pair<uint64_t, uint64_t>> g_members;                  // (lobby, member) seen in them
 std::map<std::pair<uint64_t, std::string>, std::string> g_seen;     // (member, key) -> last value delivered
 
 std::string SteamKey(const std::string& key)
@@ -56,9 +55,6 @@ void ReadMember(uint64_t lobby, uint64_t member)
 	std::vector<std::string> keys;
 	{
 		std::lock_guard<std::recursive_mutex> lock(g_mutex);
-		if (g_lobbies.count(lobby)) {
-			g_members.insert({lobby, member});
-		}
 		for (const auto& l : g_listeners) {
 			keys.push_back(l.first);
 		}
@@ -134,24 +130,6 @@ void MemberDataLobbyLeft(uint64_t lobby)
 {
 	std::lock_guard<std::recursive_mutex> lock(g_mutex);
 	g_lobbies.erase(lobby);
-	g_members.erase(g_members.lower_bound({lobby, 0}), g_members.lower_bound({lobby + 1, 0}));
-}
-
-void MemberDataMemberLeft(uint64_t lobby, uint64_t member)
-{
-	std::lock_guard<std::recursive_mutex> lock(g_mutex);
-	g_members.erase({lobby, member});
-}
-
-bool MemberDataSharesLobby(uint64_t steamId)
-{
-	std::lock_guard<std::recursive_mutex> lock(g_mutex);
-	for (const auto& m : g_members) {
-		if (m.second == steamId) {
-			return true;
-		}
-	}
-	return false;
 }
 
 void MemberDataInject(uint64_t steamId, const std::string& key, const std::string& value)
