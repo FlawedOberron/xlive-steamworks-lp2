@@ -37,6 +37,7 @@ DWORD WINAPI Worker(LPVOID)
 		// not tied to a known build (the disc exes have no map slots), and needed before the first search
 		if (started && versionsPending) {
 			GameBuild();
+			ThreadsInstall(base);
 			VersionsInstall(base);
 			versionsPending = false;
 		}

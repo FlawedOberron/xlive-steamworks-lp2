@@ -27,6 +27,9 @@ void MemoryLogNow(const char* why); // address space free / largest block / limi
 void* CountedMalloc(size_t size);     // malloc / free counted as this DLL's own memory (the memory log's "own allocations")
 void CountedFree(void* p);
 
+// Keeps the drawing thread count within the buffers the game made at start-up (threads.cpp).
+void ThreadsInstall(unsigned char* base);
+
 // Hooks the game's file opens so files in enabled mod folders replace the game's own
 // (mods/<name>/nativePC/... overrides <game>/nativePC/...). Called from DllMain.
 void OverlayInstall();
